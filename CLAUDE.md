@@ -35,6 +35,11 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
   Schein (kein gestrichelter Rahmen). Leiste unten (`NodeGrid`: ein Raster für „Gesamt“ + Verbindungen des gewählten
   Kastens, Regler bündig) ohne „Programm …“/„Verbinden …“/„Kabel …“ (Doppelklick/Ziehen/Rechtsklick);
   „Entfernen“ rot und nur durch Halten (`HoldButton`, 1,5 s).
+- **Stile** (`Themes.cs`, Knopf mit Palette in der Titelleiste, `Settings.Theme`): Standard (rund, Koralle), Neon Rot
+  (Rot auf Rot) und Neon Gelb/Blau – die Neon-Stile eckig (`R.Angular`): 45°-Leitungen, Rauten-Anschlüsse, Lötpunkte im
+  Raster, abgeschnittene Kasten-Ecken, Bahnschrift, Großschrift. Theme.xaml greift auf Farben/Ecken per DynamicResource
+  zu; `Themes.Apply` legt ein Wörterbuch dahinter. Im Code gebaute Teile holen Farben beim Bauen (`R.B`) → Stilwechsel
+  baut das Fenster neu (App.cs `Make`), der Mischer läuft dabei weiter.
 - Farbe = Quelle, fest in `Node.Color` (einmal vergeben, bleibt beim Umbauen). Virtual Inputs = Akzent. Im Betrieb zeigt die
   Deckkraft den Pegel. Geräte ohne Leitung sind je Spalte eingeklappt („3 Geräte ohne Leitung“; beim Ziehen klappt es auf).
 - Alles intern 48 kHz Float Stereo; Windows wandelt (AUTOCONVERTPCM). Virtual Inputs sind rein rechnerisch: je (Quelle, Ziel)
@@ -74,6 +79,9 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
     (`Graph.NativeOf`), Lautstärke/Stumm über die Windows-Programmlautstärke (`VolumeGuard`, `data\volume.json`).
 17. Process Loopback nimmt NACH der Programm-Lautstärke auf (gemessen, exakt linear bis −80 dB) → der Mischer gleicht
     den Mitschnitt mit 1/Lautstärke aus; „stumm“ heißt deshalb −80 dB, solange es noch andere Wege gibt.
+19. Fenster gleich maximiert erzeugt (Start oder Stilwechsel) → `StateChanged` kommt nicht, der Rand für den Überstand
+    fehlte, alles war zu groß/abgeschnitten. `FitMaximized` rechnet den Überstand aus Fenster- und Arbeitsbereich und
+    läuft auch bei `Loaded`.
 18. PowerShell 5.1: `Get-Content -Raw` ohne `-Encoding utf8` liest UTF-8 ohne BOM als ANSI → nach dem Zurückschreiben
     doppelt kodierte Umlaute („GerÃ¤te“). Für Ersetzungen Python oder das Edit-Werkzeug nehmen.
 
@@ -87,7 +95,5 @@ AudioRelay-Paar ist kein Kabel (gemessen mit `--pairs`).
   Alle Java-Programme heißen so – noch nicht unterscheidbar.
 - Mit echtem Spotify/Discord/Spiel ausprobieren (bisher nur Hilfsprozesse).
 - Tray-Symbol, Stumm-Taste als globaler Hotkey, Ducking (Musik leiser beim Sprechen), Rauschunterdrückung.
-- **Cyberpunk-Stil** (Undertakers Wunsch, wenn das Technische fertig ist): eckige 45°-Leitungen wie Leiterbahnen auf einer
-  Platine, Neon-Farben. Router hat dafür schon die Form (Ecken nur in `Router.Geometry` tauschen).
 - Discord: Klingeln und Gespräch getrennt als zwei Quellen (über die Prozesse, siehe Falle 11) – nur falls gewünscht.
 - Browser: Process Loopback nimmt alle Tabs zusammen; Discord alle Freunde zusammen (nicht einzeln trennbar).
