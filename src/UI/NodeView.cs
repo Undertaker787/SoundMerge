@@ -50,6 +50,59 @@ public static class R
         catch { }
         return IconCache[path] = src;
     }
+    static Cursor? _grabOpen, _grabClosed;
+    /// <summary>Greif-Hand (offen = hier packen, geschlossen = wird gezogen). Windows hat keine eigene, daher gezeichnet.</summary>
+    public static Cursor GrabOpen => _grabOpen ??= HandCursor(false);
+    public static Cursor GrabClosed => _grabClosed ??= HandCursor(true);
+
+    static Cursor HandCursor(bool closed)
+    {
+        try
+        {
+            const int S = 32;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                var g = new GeometryGroup { FillRule = FillRule.Nonzero };
+                // Handfläche
+                g.Children.Add(new RectangleGeometry(new Rect(8, 14, 16, 13), 5, 5));
+                // vier Finger (geschlossen = eingerollt, kurz)
+                double[] xs = [8.5, 12.5, 16.5, 20.5]; double[] tops = closed ? [12, 11, 11, 12] : [6, 3.5, 4, 7];
+                for (int i = 0; i < 4; i++) g.Children.Add(new RectangleGeometry(new Rect(xs[i], tops[i], 3.6, 16 - tops[i]), 1.8, 1.8));
+                // Daumen
+                g.Children.Add(closed ? new RectangleGeometry(new Rect(5.5, 15, 5, 4), 2, 2) : new RectangleGeometry(new Rect(3.5, 12.5, 7, 4), 2, 2, new RotateTransform(35, 7, 14.5)));
+                var outline = g.GetOutlinedPathGeometry();
+                dc.DrawGeometry(Brushes.White, new Pen(Brushes.Black, 1.4) { LineJoin = PenLineJoin.Round }, outline);
+            }
+            var bmp = new RenderTargetBitmap(S, S, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(dv);
+            var px = new byte[S * S * 4];
+            bmp.CopyPixels(px, S * 4, 0);
+            // .cur mit 32-Bit-DIB (von unten nach oben, gerade Alpha) + leere UND-Maske
+            using var ms = new System.IO.MemoryStream();
+            using (var w = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, true))
+            {
+                int mask = S * 4, img = 40 + S * S * 4 + mask;
+                w.Write((short)0); w.Write((short)2); w.Write((short)1);
+                w.Write((byte)S); w.Write((byte)S); w.Write((byte)0); w.Write((byte)0);
+                w.Write((short)16); w.Write((short)(closed ? 15 : 16)); w.Write(img); w.Write(22);
+                w.Write(40); w.Write(S); w.Write(S * 2); w.Write((short)1); w.Write((short)32); w.Write(0); w.Write(S * S * 4 + mask);
+                w.Write(0); w.Write(0); w.Write(0); w.Write(0);
+                for (int y = S - 1; y >= 0; y--)
+                    for (int x = 0; x < S; x++)
+                    {
+                        int i = (y * S + x) * 4; byte a = px[i + 3];
+                        byte Un(byte c) => a == 0 ? (byte)0 : (byte)Math.Min(255, c * 255 / a);
+                        w.Write(Un(px[i])); w.Write(Un(px[i + 1])); w.Write(Un(px[i + 2])); w.Write(a);
+                    }
+                w.Write(new byte[mask]);
+            }
+            ms.Position = 0;
+            return new Cursor(ms);
+        }
+        catch { return closed ? Cursors.SizeAll : Cursors.Hand; }
+    }
+
     [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     static extern uint ExtractIconExW(string f, int i, out IntPtr big, IntPtr small, uint n);
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);

@@ -360,6 +360,7 @@ public sealed class MainWindow : Window
     {
         var m = new ContextMenu();
         if (n.Kind is NodeKind.App or NodeKind.Target) Item(m, "Programm wählen …", () => PickApp(n.Kind, n));
+        if (n.Kind == NodeKind.Bus) Item(m, "Virtuelles Kabel wählen …", () => CableMenu(n, at));
         if (!(n.Kind == NodeKind.Out && _g.Nodes.Any(b => b.Kind == NodeKind.Bus && b.Cable != null && _g.SameCable(b.Cable, n)))) Item(m, "Verbinden mit …", () => ConnectMenu(n, at));
         Item(m, n.Mute ? "Ton an" : "Stumm", () => { n.Mute = !n.Mute; Commit(); });
         Item(m, n.IsDevice ? "Ausblenden" : "Entfernen", () => RemoveNode(n));
@@ -417,6 +418,8 @@ public sealed class MainWindow : Window
         if (n == null && e == null) { _inspector.Visibility = Visibility.Collapsed; _inspector.Child = null; return; }
         if (_inspector.Child is FrameworkElement { IsKeyboardFocusWithin: true } && _inspector.Tag as string == (n?.Id ?? e!.Id) && Keyboard.FocusedElement is Slider or TextBox) return;
         _inspector.Tag = n?.Id ?? e!.Id;
+        // Kasten mit Lautstärke: ein gemeinsames Raster für „Gesamt“ und die Verbindungen, damit alles bündig steht
+        if (n != null && n.Kind != NodeKind.Target) { _inspector.Child = NodeGrid(n); _inspector.Visibility = Visibility.Visible; return; }
         var p = new DockPanel { LastChildFill = true, MinHeight = 40 };
         void Right(UIElement u) { DockPanel.SetDock(u, Dock.Right); p.Children.Add(u); }
         void Left(UIElement u) { DockPanel.SetDock(u, Dock.Left); p.Children.Add(u); }
@@ -424,17 +427,8 @@ public sealed class MainWindow : Window
         var title = new StackPanel { Width = 250, VerticalAlignment = VerticalAlignment.Center };
         if (n != null)
         {
-            title.Children.Add(R.Text(NodeView.Kind(n.Kind), 11.5, "Muted"));
-            var tb = new TextBox { Text = n.Label, Margin = new Thickness(0, 3, 0, 0), ToolTip = "Eigene Bezeichnung, z. B. Headset. Leer = Name von Windows." };
-            AutomationProperties.SetName(tb, "Bezeichnung");
-            void Save() { var t = tb.Text.Trim(); if (t == n.Label) return; n.Alias = t == n.Name ? "" : t; Commit(); }
-            tb.LostKeyboardFocus += (_, _) => Save();
-            tb.KeyDown += (_, k) => { if (k.Key == Key.Enter) { Save(); Board.View(n.Id)?.Focus(); } };
-            title.Children.Add(tb);
-            // Verbinden geht per Ziehen, Programm wählen per Doppelklick/Rechtsklick – hier nur noch, was sonst fehlt
-            if (n.IsDevice) Right(Btn("Ausblenden", () => RemoveNode(n)));
-            else Right(Hold("Entfernen", () => RemoveNode(n)));
-            if (n.Kind == NodeKind.Bus) { Button c = null!; c = Btn("Kabel …", () => CableMenu(n, c)); Right(c); }
+            title = TitleBox(n);
+            Right(Hold("Entfernen", () => RemoveNode(n)));
         }
         else
         {
@@ -446,48 +440,129 @@ public sealed class MainWindow : Window
         Left(title);
 
         bool isTarget = n?.Kind == NodeKind.Target || (e != null && _g.Find(e.To)!.Kind == NodeKind.Target);
-        bool native = e != null && _g.IsNative(e);
-        if (isTarget || native)
+        if (isTarget)
         {
-            var info = R.Text(native ? "Direkt: Das Programm spielt selbst auf dieses Gerät (ohne Verzögerung). Was im Programm fest auf ein Gerät eingestellt ist (z. B. Discord-Gespräche), folgt nur, wenn dort „Standard“ gewählt ist – Klingeln und Hinweise folgen immer."
-                                     : "Windows gibt diesem Programm das Virtual Input als Standard-Mikrofon. Im Programm selbst muss das Eingabegerät auf „Standard“ stehen.", 12, "Muted");
+            var info = R.Text("Windows gibt diesem Programm das Virtual Input als Standard-Mikrofon. Im Programm selbst muss das Eingabegerät auf „Standard“ stehen.", 12, "Muted");
             info.TextWrapping = TextWrapping.Wrap; info.Margin = new Thickness(24, 0, 24, 0); p.Children.Add(info);
         }
         else
         {
-            bool Mute() => n?.Mute ?? e!.Mute;
-            var mb = Btn(Mute() ? "Stumm ✓" : "Stumm", () => { if (n != null) n.Mute = !n.Mute; else e!.Mute = !e.Mute; Commit(); });
-            if (Mute()) { mb.Foreground = R.B("Danger"); mb.BorderBrush = R.B("Danger"); }
+            var (mb, sl, val) = GainControls(() => n?.Mute ?? e!.Mute, m => { if (n != null) n.Mute = m; else e!.Mute = m; },
+                () => n?.GainDb ?? e!.GainDb, v => { if (n != null) n.GainDb = v; else e!.GainDb = v; }, n != null ? "Lautstärke gesamt" : "Lautstärke dieser Leitung");
             mb.Margin = new Thickness(24, 0, 0, 0); Left(mb);
-            var val = R.Text(R.Db(n?.GainDb ?? e!.GainDb), 13); val.Width = 64; val.Margin = new Thickness(12, 0, 12, 0); val.HorizontalAlignment = HorizontalAlignment.Left; Right(val);
-            // Klick irgendwo auf die Leiste springt dorthin, und man kann von da aus weiterziehen
-            var sl = new Slider { Minimum = -60, Maximum = 12, Value = n?.GainDb ?? e!.GainDb, SmallChange = 1, LargeChange = 3, IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), ToolTip = "Lautstärke – Doppelklick: 0 dB" };
-            AutomationProperties.SetName(sl, "Lautstärke");
-            // nach dem Sprung gleich den Knopf „anfassen“, damit Ziehen ohne neues Klicken weitergeht
-            sl.PreviewMouseLeftButtonDown += (_, a) =>
+            if (n != null)
             {
-                if (a.OriginalSource is FrameworkElement { TemplatedParent: System.Windows.Controls.Primitives.Thumb } or System.Windows.Controls.Primitives.Thumb) return;
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (sl.Template.FindName("PART_Track", sl) is System.Windows.Controls.Primitives.Track { Thumb: { } th } && Mouse.LeftButton == MouseButtonState.Pressed)
-                        th.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent, Source = th });
-                }, DispatcherPriority.Input);
-            };
-            bool dirty = false;
-            void Done() { if (!dirty) return; dirty = false; Commit(); }
-            sl.ValueChanged += (_, a) =>
-            {
-                double v = Math.Round(a.NewValue * 2) / 2; if (Math.Abs(v) < 0.6) v = 0;
-                if (n != null) n.GainDb = v; else e!.GainDb = v;
-                val.Text = R.Db(v); dirty = true;
-                if (_on) _mx.Apply(_g, true);
-            };
-            sl.PreviewMouseLeftButtonUp += (_, _) => Dispatcher.BeginInvoke(Done);
-            sl.LostKeyboardFocus += (_, _) => Done(); sl.KeyUp += (_, _) => Done();
-            sl.MouseDoubleClick += (_, _) => { sl.Value = 0; Done(); };
+                mb.ToolTip = "Ganz stumm – alle Verbindungen";
+                var cap = R.Text("Gesamt", 12, "Muted"); cap.Margin = new Thickness(18, 0, 0, 0); cap.Width = 40; Left(cap);
+            }
+            else if (_g.IsNative(e!)) sl.ToolTip = "Direkt: Das Programm spielt selbst auf dieses Gerät (ohne Verzögerung). Lautstärke und Stumm wirken über die Windows-Lautstärke des Programms; alle anderen Wege bleiben gleich laut.";
+            Right(val);
             p.Children.Add(sl);
         }
         _inspector.Child = p; _inspector.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Art des Kastens + Feld für die eigene Bezeichnung.</summary>
+    StackPanel TitleBox(Node n)
+    {
+        var title = new StackPanel { Width = 250, VerticalAlignment = VerticalAlignment.Center };
+        title.Children.Add(R.Text(NodeView.Kind(n.Kind), 11.5, "Muted"));
+        var tb = new TextBox { Text = n.Label, Margin = new Thickness(0, 3, 0, 0), ToolTip = "Eigene Bezeichnung, z. B. Headset. Leer = Name von Windows." };
+        AutomationProperties.SetName(tb, "Bezeichnung");
+        void Save() { var t = tb.Text.Trim(); if (t == n.Label) return; n.Alias = t == n.Name ? "" : t; Commit(); }
+        tb.LostKeyboardFocus += (_, _) => Save();
+        tb.KeyDown += (_, k) => { if (k.Key == Key.Enter) { Save(); Board.View(n.Id)?.Focus(); } };
+        title.Children.Add(tb);
+        return title;
+    }
+
+    /// <summary>
+    /// Leiste für einen Kasten: oben „Gesamt“, darunter nur seine Verbindungen – alle in denselben Spalten
+    /// (Name | Stumm | „Gesamt“ | Regler | dB | Entfernen), damit die Regler genau untereinander stehen.
+    /// Verbinden geht per Ziehen, Programm/Kabel wählen per Doppel- oder Rechtsklick – hier nur, was sonst fehlt.
+    /// </summary>
+    FrameworkElement NodeGrid(Node n)
+    {
+        var g = new Grid();
+        foreach (var w in new[] { new GridLength(250), GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        void Put(UIElement u, int r, int c, int span = 1) { Grid.SetRow(u, r); Grid.SetColumn(u, c); Grid.SetColumnSpan(u, span); g.Children.Add(u); }
+        int Row() { g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); return g.RowDefinitions.Count - 1; }
+
+        int r0 = Row();
+        Put(TitleBox(n), r0, 0);
+        var (mb, sl, val) = GainControls(() => n.Mute, m => n.Mute = m, () => n.GainDb, v => n.GainDb = v, "Lautstärke gesamt");
+        mb.Margin = new Thickness(24, 0, 0, 0); mb.ToolTip = "Ganz stumm – alle Verbindungen"; Put(mb, r0, 1);
+        var cap = R.Text("Gesamt", 12, "Muted"); cap.Margin = new Thickness(18, 0, 0, 0); Put(cap, r0, 2);
+        Put(sl, r0, 3); Put(val, r0, 4);
+        Put(n.IsDevice ? Btn("Ausblenden", () => RemoveNode(n)) : Hold("Entfernen", () => RemoveNode(n)), r0, 5);
+
+        var es = _g.Edges.Where(x => (x.From == n.Id || x.To == n.Id) && _g.Find(x.To)?.Kind != NodeKind.Target).ToList();
+        if (es.Count == 0) return g;
+        var head = R.Text("Verbindungen – Lautstärke nur auf diesem Weg", 11.5, "Muted"); head.Margin = new Thickness(0, 12, 0, 0);
+        Put(head, Row(), 0, 6);
+        foreach (var x in es)
+        {
+            int r = Row();
+            var other = _g.Find(x.From == n.Id ? x.To : x.From)!;
+            var lab = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+            lab.Children.Add(new System.Windows.Shapes.Ellipse { Width = 9, Height = 9, Fill = x.Mute ? R.B("LineStrong") : Board.ColorOf(x.From), Margin = new Thickness(2, 1, 10, 0) });
+            lab.Children.Add(R.Text((x.From == n.Id ? "→ " : "← ") + other.Label, 13));
+            if (_g.IsNative(x)) { var d = R.Text("  direkt", 11.5, "Muted"); d.ToolTip = "Das Programm spielt selbst auf dieses Gerät (ohne Verzögerung)."; lab.Children.Add(d); }
+            Put(lab, r, 0);
+            var (emb, esl, evl) = GainControls(() => x.Mute, m => x.Mute = m, () => x.GainDb, v => x.GainDb = v, $"Lautstärke {n.Label} {(x.From == n.Id ? "nach" : "von")} {other.Label}");
+            emb.Margin = new Thickness(24, 6, 0, 0); esl.Margin = new Thickness(20, 6, 0, 0); evl.Margin = new Thickness(12, 6, 12, 0);
+            Put(emb, r, 1); Put(esl, r, 3); Put(evl, r, 4);
+        }
+        return g;
+    }
+
+    /// <summary>Stumm-Knopf, Regler (Klick irgendwo + Weiterziehen) und dB-Anzeige für einen Wert.</summary>
+    (Button Mute, Slider Slider, TextBlock Val) GainControls(Func<bool> isMute, Action<bool> setMute, Func<double> get, Action<double> set, string name)
+    {
+        var mb = Btn(isMute() ? "Stumm ✓" : "Stumm", () => { setMute(!isMute()); Commit(); });
+        mb.Width = 80;   // gleich breit mit und ohne Haken, damit die Regler untereinander stehen
+        if (isMute()) { mb.Foreground = R.B("Danger"); mb.BorderBrush = R.B("Danger"); }
+        AutomationProperties.SetName(mb, name.Replace("Lautstärke", "Stumm"));
+        var val = R.Text(R.Db(get()), 13); val.Width = 64; val.Margin = new Thickness(12, 0, 12, 0); val.HorizontalAlignment = HorizontalAlignment.Left;
+        var sl = new Slider { Minimum = -60, Maximum = 12, Value = get(), SmallChange = 1, LargeChange = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), ToolTip = "Lautstärke – Doppelklick: 0 dB" };
+        AutomationProperties.SetName(sl, name);
+        bool dirty = false;
+        void Done() { if (!dirty) return; dirty = false; Commit(); }
+        sl.ValueChanged += (_, a) =>
+        {
+            double v = Math.Round(a.NewValue * 2) / 2; if (Math.Abs(v) < 0.6) v = 0;
+            set(v); val.Text = R.Db(v); dirty = true;
+            if (_on) _mx.Apply(_g, true);
+        };
+        DragAnywhere(sl, Done);
+        sl.LostKeyboardFocus += (_, _) => Done(); sl.KeyUp += (_, _) => Done();
+        return (mb, sl, val);
+    }
+
+    /// <summary>
+    /// Regler: Klick irgendwo auf die Leiste setzt den Wert dorthin, und solange die Taste gedrückt ist, zieht man weiter
+    /// (WPF kann das von sich aus nicht: IsMoveToPointEnabled springt nur). Doppelklick = 0 dB.
+    /// </summary>
+    public static void DragAnywhere(Slider sl, Action done)
+    {
+        sl.Tag = "drag-anywhere";
+        // Der Stil in Theme.xaml schaltet IsMoveToPointEnabled ein – dann verarbeitet der Slider den Klick selbst (nur
+        // Sprung) und markiert ihn als erledigt, eigene Handler sahen ihn nie. Darum aus und mit handledEventsToo.
+        sl.IsMoveToPointEnabled = false;
+        bool drag = false;
+        System.Windows.Controls.Primitives.Track? Tr() => sl.Template?.FindName("PART_Track", sl) as System.Windows.Controls.Primitives.Track;
+        sl.AddHandler(UIElement.PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, a) =>
+        {
+            if (Tr() is not { } tr) return;
+            sl.Focus();
+            if (a.ClickCount >= 2) { sl.Value = 0; done(); a.Handled = true; return; }
+            sl.Value = tr.ValueFromPoint(a.GetPosition(tr));
+            drag = sl.CaptureMouse(); a.Handled = true;
+        }), true);
+        sl.PreviewMouseMove += (_, a) => { if (drag && Tr() is { } tr) sl.Value = tr.ValueFromPoint(a.GetPosition(tr)); };
+        sl.PreviewMouseLeftButtonUp += (_, a) => { if (!drag) return; drag = false; sl.ReleaseMouseCapture(); a.Handled = true; done(); };
+        sl.LostMouseCapture += (_, _) => { if (!drag) return; drag = false; done(); };
     }
 
     HoldButton Hold(string t, Action a) { var b = new HoldButton(t) { Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; b.Confirmed += a; return b; }

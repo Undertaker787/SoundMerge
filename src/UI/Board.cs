@@ -464,12 +464,13 @@ public sealed class Board : Canvas
                 var why = Why(_from, v);
                 v.Opacity = why == null ? 1 : 0.4;
             }
-            Cursor = over == null || over == _from ? Cursors.Cross : Why(_from, over) == null ? Cursors.Hand : Cursors.No;
+            Cursor = over != null && over != _from && Why(_from, over) != null ? Cursors.No
+                   : _rewire != null ? R.GrabClosed : over == null || over == _from ? Cursors.Cross : Cursors.Hand;
             PaintDrag();
             return;
         }
         var hEdge = HitEdge(p); var h = hEdge?.Id;
-        Cursor = hEdge != null && GripSide(hEdge, p) != null ? Cursors.SizeAll : h != null || PortAt(p) != null ? Cursors.Hand : null;
+        Cursor = hEdge != null && GripSide(hEdge, p) != null ? R.GrabOpen : h != null || PortAt(p) != null ? Cursors.Hand : null;
         if (h != _hoverEdge) { _hoverEdge = h; Repaint(); }
     }
 
