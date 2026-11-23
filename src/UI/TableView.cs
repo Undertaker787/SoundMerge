@@ -56,7 +56,7 @@ public sealed class TableView : DockPanel
         var sidePanel = new Border
         {
             Width = 260, Margin = new Thickness(18, 0, 0, 0), Padding = new Thickness(18, 16, 18, 8), Background = R.B("Bar"),
-            BorderBrush = R.B("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), VerticalAlignment = VerticalAlignment.Top,
+            BorderBrush = R.B("Line"), BorderThickness = new Thickness(1), CornerRadius = R.CR(10), VerticalAlignment = VerticalAlignment.Top,
             Child = side,
         };
         SetDock(sidePanel, Dock.Right); Children.Add(sidePanel);
@@ -71,7 +71,7 @@ public sealed class TableView : DockPanel
         // Spalte des Virtual Inputs hinterlegt
         foreach (var (c, i) in cols.Select((c, i) => (c, i)).Where(x => x.c.Kind == NodeKind.Bus))
         {
-            var bg = new Border { Background = R.B("Surface"), CornerRadius = new CornerRadius(8) };
+            var bg = new Border { Background = R.B("Surface"), CornerRadius = R.CR(8) };
             Grid.SetColumn(bg, i + 1); Grid.SetRow(bg, 1); Grid.SetRowSpan(bg, 200); grid.Children.Add(bg);
         }
         // Gruppen über den Spalten

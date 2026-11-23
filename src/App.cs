@@ -78,16 +78,39 @@ public static class Program
 
         Native.SetCurrentProcessExplicitAppUserModelID("SoundMerge.App");
         System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
-        var app = NewApp();
-        app.DispatcherUnhandledException += (_, e) => { Log.Write("Oberfläche", e.Exception); e.Handled = true; (app.MainWindow as MainWindow)?.Toast("Fehler: " + e.Exception.Message); };
         var set = Store.LoadSettings();
+        var app = NewApp(set.Theme);
+        app.DispatcherUnhandledException += (_, e) => { Log.Write("Oberfläche", e.Exception); e.Handled = true; (app.MainWindow as MainWindow)?.Toast("Fehler: " + e.Exception.Message); };
         using var mx = new Mixer();
-        var w = new MainWindow(mx, set);
-        app.MainWindow = w;
-        var reg = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => w.Dispatcher.BeginInvoke(() =>
+
+        // Stil wechseln = Fenster neu bauen (alles im Code Gebaute holt sich die neuen Farben); der Mischer läuft weiter
+        MainWindow Make()
         {
-            if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
-            w.Activate();
+            var nw = new MainWindow(mx, set);
+            nw.ThemeRequested += id =>
+            {
+                set.Theme = id; Store.Save(set);
+                Themes.Apply(app, id);
+                var old = (MainWindow)app.MainWindow;
+                bool on = old.On; var rb = old.RestoreBounds; var state = old.WindowState;
+                var fresh = Make();
+                if (!rb.IsEmpty) { fresh.WindowStartupLocation = WindowStartupLocation.Manual; fresh.Left = rb.Left; fresh.Top = rb.Top; fresh.Width = rb.Width; fresh.Height = rb.Height; }
+                fresh.WindowState = state == WindowState.Minimized ? WindowState.Normal : state;
+                fresh.Loaded += (_, _) => { if (on) fresh.SetOn(true); };
+                app.MainWindow = fresh;
+                fresh.FadeIn();
+                fresh.Show(); fresh.Activate();
+                old.Close();
+            };
+            return nw;
+        }
+        var w = Make();
+        app.MainWindow = w;
+        var reg = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => app.Dispatcher.BeginInvoke(() =>
+        {
+            if (app.MainWindow is not { } cur) return;
+            if (cur.WindowState == WindowState.Minimized) cur.WindowState = WindowState.Normal;
+            cur.Activate();
         }), null, -1, false);
         w.Loaded += (_, _) => { if (set.On) w.SetOn(true); };
         int rc = app.Run(w);
@@ -96,10 +119,11 @@ public static class Program
         return rc;
     }
 
-    public static Application NewApp()
+    public static Application NewApp(string theme = "standard")
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/SoundMerge;component/src/ui/theme.xaml") });
+        Themes.Apply(app, theme);
         return app;
     }
 }

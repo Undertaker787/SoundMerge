@@ -91,28 +91,40 @@ public static class Router
         ? s.C > r.Top && s.C < r.Bottom && s.B > r.Left && s.A < r.Right
         : s.C > r.Left && s.C < r.Right && s.B > r.Top && s.A < r.Bottom;
 
-    /// <summary>Verlauf mit runden Ecken; an den Anschlüssen weiche S-Kurven statt Schrägen.</summary>
-    public static Geometry Geometry(Wire w, double rad = 12)
+    /// <summary>
+    /// Verlauf mit runden Ecken und weichen S-Kurven an den Anschlüssen – oder eckig (Neon-Stile): 45°-Schrägen wie
+    /// Leiterbahnen auf einer Platine, auch beim Auffächern am Anschluss.
+    /// </summary>
+    public static Geometry Geometry(Wire w, bool angular = false, double rad = 12)
     {
         var g = new StreamGeometry();
         using (var c = g.Open())
         {
             double x1 = w.P.X, y1 = w.P.Y, fx = x1 + Fan, ex = w.Q.X - Fan, ys = w.Ys, ye = w.Ye, x = w.X;
             c.BeginFigure(w.P, false, false);
-            if (Math.Abs(ys - y1) > 0.5) c.BezierTo(new(x1 + 14, y1), new(fx - 10, ys), new(fx, ys), true, true);
+            double ds = Math.Abs(ys - y1), de = Math.Abs(ye - w.Q.Y);
+            if (ds > 0.5)
+            {
+                if (angular) { c.LineTo(new(Math.Max(x1, fx - ds - 4), y1), true, true); c.LineTo(new(fx - 4, ys), true, true); c.LineTo(new(fx, ys), true, true); }
+                else c.BezierTo(new(x1 + 14, y1), new(fx - 10, ys), new(fx, ys), true, true);
+            }
             else c.LineTo(new(fx, ys), true, true);
             double dy = ye - ys;
             if (Math.Abs(dy) < 1) c.LineTo(new(ex, ys), true, true);
             else
             {
-                double s = Math.Sign(dy), r = Math.Min(rad, Math.Abs(dy) / 2);
+                double s = Math.Sign(dy), r = Math.Min(angular ? 14 : rad, Math.Abs(dy) / 2);
                 c.LineTo(new(x - r, ys), true, true);
-                c.QuadraticBezierTo(new(x, ys), new(x, ys + s * r), true, true);
+                if (angular) c.LineTo(new(x, ys + s * r), true, true); else c.QuadraticBezierTo(new(x, ys), new(x, ys + s * r), true, true);
                 c.LineTo(new(x, ye - s * r), true, true);
-                c.QuadraticBezierTo(new(x, ye), new(x + r, ye), true, true);
+                if (angular) c.LineTo(new(x + r, ye), true, true); else c.QuadraticBezierTo(new(x, ye), new(x + r, ye), true, true);
                 c.LineTo(new(ex, ye), true, true);
             }
-            if (Math.Abs(ye - w.Q.Y) > 0.5) c.BezierTo(new(ex + 10, ye), new(w.Q.X - 14, w.Q.Y), w.Q, true, true);
+            if (de > 0.5)
+            {
+                if (angular) { c.LineTo(new(ex + 4, ye), true, true); c.LineTo(new(Math.Min(w.Q.X, ex + 4 + de), w.Q.Y), true, true); c.LineTo(w.Q, true, true); }
+                else c.BezierTo(new(ex + 10, ye), new(w.Q.X - 14, w.Q.Y), w.Q, true, true);
+            }
             else c.LineTo(w.Q, true, true);
         }
         g.Freeze();

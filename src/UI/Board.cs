@@ -14,6 +14,8 @@ public sealed class Board : Canvas
     readonly Dictionary<string, NodeView> _views = new();
     readonly LineLayer _lines;
     readonly LineLayer _drag;
+    /// <summary>Platinen-Raster im Hintergrund (nur eckige Stile).</summary>
+    readonly LineLayer _grid;
     readonly List<(Edge E, Wire W, Geometry Geo)> _paths = [];
     readonly List<UIElement> _extras = [];
     readonly Dictionary<string, Brush> _color = new();
@@ -52,8 +54,9 @@ public sealed class Board : Canvas
         Focusable = false;
         _lines = new LineLayer { IsHitTestVisible = false };
         _drag = new LineLayer { IsHitTestVisible = false };
-        Children.Add(_lines); Children.Add(_drag);
-        SetZIndex(_lines, 0); SetZIndex(_drag, 5);
+        _grid = new LineLayer { IsHitTestVisible = false };
+        Children.Add(_grid); Children.Add(_lines); Children.Add(_drag);
+        SetZIndex(_grid, -1); SetZIndex(_lines, 0); SetZIndex(_drag, 5);
         SizeChanged += (_, e) => { if (e.WidthChanged) Layout(); };
     }
 
@@ -163,10 +166,23 @@ public sealed class Board : Canvas
             cursor = Math.Max(cursor, best + NodeView.BusH / 2);
         }
         Height = Math.Max(h, cursor) + 24;
-        _lines.Width = _drag.Width = w; _lines.Height = _drag.Height = Height;
+        _lines.Width = _drag.Width = _grid.Width = w; _lines.Height = _drag.Height = _grid.Height = Height;
         Refresh();
         BuildPaths(w, bx);
+        PaintGrid(w, Height);
         Repaint();
+    }
+
+    /// <summary>Eckige Stile: das unsichtbare Leitungs-Raster als Lötpunkte sichtbar machen (Platinen-Look).</summary>
+    void PaintGrid(double w, double h)
+    {
+        using var dc = _grid.Open();
+        if (!R.Angular) return;
+        var c = ((SolidColorBrush)R.B("Line")).Color;
+        var dot = new SolidColorBrush(c) { Opacity = 0.55 }; dot.Freeze();
+        for (double x = Router.Grid; x < w; x += Router.Grid)
+            for (double y = Router.Grid / 2; y < h; y += Router.Grid / 2)
+                dc.DrawRectangle(dot, null, new Rect(x - 1, y - 1, 2, 2));
     }
 
     double Place(List<Node> col, double x, double off, bool left)
@@ -198,7 +214,7 @@ public sealed class Board : Canvas
     double FoldRow(double x, double y, bool left, int free)
     {
         bool folded = left ? FoldIn : FoldOut;
-        var frame = new System.Windows.Shapes.Rectangle { RadiusX = 10, RadiusY = 10, Stroke = R.B("Line"), StrokeThickness = 1.5, StrokeDashArray = [3, 2.5] };
+        var frame = new System.Windows.Shapes.Rectangle { RadiusX = R.Rad(10), RadiusY = R.Rad(10), Stroke = R.B("Line"), StrokeThickness = 1.5, StrokeDashArray = [3, 2.5] };
         var c = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
         var ic = R.Icon(folded ? "" : "", 10, "Muted"); ic.Width = 14; ic.Margin = new Thickness(0, 1, 8, 0);
         c.Children.Add(ic); c.Children.Add(R.Text($"{free} {(free == 1 ? "Gerät" : "Geräte")} ohne Leitung", 12.5, "Muted"));
@@ -253,7 +269,7 @@ public sealed class Board : Canvas
         var blocks = _views.Values.Select(v => (v.Node.Id, new Rect(GetLeft(v) - 6, GetTop(v) - 6, v.Width + 12, v.Height + 12))).ToList();
         var wires = Graph.Edges.Where(Vis).Select(e => new Wire { Id = e.Id, From = e.From, To = e.To, P = OutPort(_views[e.From]), Q = InPort(_views[e.To]) }).ToList();
         Router.Route(wires, zones, blocks);
-        foreach (var wi in wires) _paths.Add((Graph.Edges.First(e => e.Id == wi.Id), wi, Router.Geometry(wi)));
+        foreach (var wi in wires) _paths.Add((Graph.Edges.First(e => e.Id == wi.Id), wi, Router.Geometry(wi, R.Angular)));
     }
 
     /// <summary>Kreuzungen insgesamt (für den Selbsttest).</summary>
@@ -290,6 +306,7 @@ public sealed class Board : Canvas
             if (Running && !mute && !sel && !hov && _views.TryGetValue(e.From, out var v)) alpha = 0.35 + 0.65 * Math.Clamp((20 * Math.Log10(Math.Max(v.Level, 1e-4)) + 55) / 45, 0, 1);
             if (e.Id == _rewire?.Id) alpha = 0.2;
             if (sel) dc.DrawGeometry(null, new Pen(new SolidColorBrush(col) { Opacity = 0.18 }, 11) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
+            else if (R.Angular && !mute) dc.DrawGeometry(null, new Pen(new SolidColorBrush(col) { Opacity = 0.16 * alpha }, 7) { LineJoin = PenLineJoin.Miter }, geo);   // Neon-Schein
             var pen = new Pen(new SolidColorBrush(col) { Opacity = alpha }, sel ? 4 : hov ? 3.4 : 2.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
             if (mute) { pen.Thickness -= 0.3; pen.DashStyle = new DashStyle([0.5, 2.4], 0); pen.DashCap = PenLineCap.Round; }
             if (e.Mute && (sel || hov)) pills.Add((wi.X - (wi.P.X + Router.Fan) > 80 ? new Point((wi.P.X + Router.Fan + wi.X) / 2, wi.Ys) : PointOn(geo, 0.5), col));
@@ -297,7 +314,7 @@ public sealed class Board : Canvas
             dc.DrawGeometry(null, pen, geo);
         }
         // Griffe zum Umstecken an Anfang und Ende der gewählten Leitung
-        foreach (var (p, c) in handles) dc.DrawEllipse(R.B("Bg"), new Pen(new SolidColorBrush(c), 2), p, 4.5, 4.5);
+        foreach (var (p, c) in handles) Dot(dc, R.B("Bg"), new Pen(new SolidColorBrush(c), 2), p, 4.5);
         // „stumm“ direkt auf der Leitung
         double dip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         foreach (var (p, c) in pills)
@@ -305,7 +322,7 @@ public sealed class Board : Canvas
             var ft = new FormattedText("stumm", System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                 new Typeface((FontFamily)Application.Current.FindResource("Font"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), 11, R.B("Muted"), dip);
             var r = new Rect(p.X - ft.Width / 2 - 8, p.Y - 9.5, ft.Width + 16, 19);
-            dc.DrawRoundedRectangle(R.B("Bg"), new Pen(new SolidColorBrush(c), 1), r, 9.5, 9.5);
+            dc.DrawRoundedRectangle(R.B("Bg"), new Pen(new SolidColorBrush(c), 1), r, R.Rad(9.5), R.Rad(9.5));
             dc.DrawText(ft, new Point(r.X + 8, r.Y + (19 - ft.Height) / 2));
         }
         // Anschlusspunkte; bei Quellen in deren Farbe
@@ -316,11 +333,21 @@ public sealed class Board : Canvas
             if (v.Node.IsInput || k == NodeKind.Bus)
             {
                 bool src = v.Connected && Graph.Edges.Any(e => e.From == v.Node.Id);
-                dc.DrawEllipse(src ? ColorOf(v.Node.Id) : R.B("Bg"), new Pen(src ? ColorOf(v.Node.Id) : k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), OutPort(v), 5, 5);
+                Dot(dc, src ? ColorOf(v.Node.Id) : R.B("Bg"), new Pen(src ? ColorOf(v.Node.Id) : k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), OutPort(v), 5);
             }
             if (v.Node.IsOutput || k == NodeKind.Bus)
-                dc.DrawEllipse(R.B("Bg"), new Pen(v.Connected || k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), InPort(v), 5, 5);
+                Dot(dc, R.B("Bg"), new Pen(v.Connected || k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), InPort(v), 5);
         }
+    }
+
+    /// <summary>Anschluss/Griff: rund, im eckigen Stil eine Raute (Lötpad).</summary>
+    static void Dot(DrawingContext dc, Brush fill, Pen pen, Point p, double r)
+    {
+        if (!R.Angular) { dc.DrawEllipse(fill, pen, p, r, r); return; }
+        var g = new StreamGeometry();
+        using (var c = g.Open()) { c.BeginFigure(new(p.X, p.Y - r - 1), true, true); c.PolyLineTo([new(p.X + r + 1, p.Y), new(p.X, p.Y + r + 1), new(p.X - r - 1, p.Y)], true, true); }
+        g.Freeze();
+        dc.DrawGeometry(fill, pen, g);
     }
 
     static Point PointOn(Geometry g, double t) { PathGeometry.CreateFromGeometry(g).GetPointAtFractionLength(t, out var p, out _); return p; }

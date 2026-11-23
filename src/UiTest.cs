@@ -265,6 +265,20 @@ public static class UiTest
             w.SetOn(false); mx.Flush(); Pump();
             Check("Stoppen", !w.On && mx.Status.Count == 0);
         }
+        // Stile: eckig (Neon Rot, Neon Gelb/Blau) – je ein eigenes Fenster wie beim Umschalten in der App
+        foreach (var (id, accent) in new[] { ("neon-rot", "#FFFF2A44"), ("neon-gelb", "#FFFCEE0A") })
+        {
+            Themes.Apply(Application.Current, id);
+            var tw = new MainWindow(mx, new Settings { Theme = id }) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, Width = 1220, Height = 900 };
+            tw.Show(); Pump(250);
+            tw.Board.SelectNode(tw.Graph.Nodes.First(n => n.Kind == NodeKind.App && n.Label == "Spotify").Id); Pump();
+            Check($"Stil {id}: eckig, eigene Farben", R.Angular && ((SolidColorBrush)R.B("Accent")).Color.ToString() == accent, ((SolidColorBrush)R.B("Accent")).Color.ToString());
+            Shot(tw, $"11-{id}");
+            tw.SetView("table"); Pump(150); Shot(tw, $"12-{id}-tabelle"); tw.SetView("board");
+            tw.Close();
+        }
+        Themes.Apply(Application.Current, "standard");
+        Check("zurück zum Standard-Stil", !R.Angular);
         w.Close();
     }
 }

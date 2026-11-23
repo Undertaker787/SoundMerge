@@ -169,6 +169,8 @@ public sealed class Settings
     public bool On { get; set; }
     /// <summary>"board" oder "table".</summary>
     public string View { get; set; } = "board";
+    /// <summary>Stil: "standard", "neon-rot", "neon-gelb".</summary>
+    public string Theme { get; set; } = "standard";
 }
 
 public static class Store

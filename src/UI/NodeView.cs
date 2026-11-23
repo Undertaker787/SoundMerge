@@ -12,6 +12,12 @@ namespace SoundMerge.UI;
 
 public static class R
 {
+    /// <summary>Eckiger Stil (Neon): Leitungen mit 45°-Ecken, Kästen mit abgeschnittenen Ecken.</summary>
+    public static bool Angular;
+    /// <summary>Rundung je nach Stil (eckig = 0).</summary>
+    public static CornerRadius CR(double r) => new(Angular ? 0 : r);
+    public static double Rad(double r) => Angular ? 0 : r;
+
     public static Brush B(string k) => (Brush)Application.Current.FindResource(k);
     public static Style S(string k) => (Style)Application.Current.FindResource(k);
     public static FontFamily Icons => (FontFamily)Application.Current.FindResource("Icons");
@@ -121,6 +127,7 @@ public sealed class NodeView : UserControl
     readonly Rectangle _meter;
     readonly Grid _iconHost;
     readonly WrapPanel _mix;
+    readonly List<(Path Fill, Line Cut)> _notches = [];
     double _meterMax;
     float _shown;
 
@@ -149,8 +156,22 @@ public sealed class NodeView : UserControl
         var g = new Grid(); g.Children.Add(row); g.Children.Add(track); g.Children.Add(_meter);
         _box = new Border { CornerRadius = new CornerRadius(10), Background = R.B("Surface"), BorderThickness = new Thickness(1.5), Child = g };
         _dash = new Border { Margin = new Thickness(-5), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-        _dash.Child = new Rectangle { RadiusX = 13, RadiusY = 13, Stroke = R.B("Select"), StrokeThickness = 2, StrokeDashArray = [3, 2.5] };
-        var outer = new Grid(); outer.Children.Add(_box); outer.Children.Add(_dash);
+        _dash.Child = new Rectangle { RadiusX = R.Rad(13), RadiusY = R.Rad(13), Stroke = R.B("Select"), StrokeThickness = 2, StrokeDashArray = [3, 2.5] };
+        var outer = new Grid(); outer.Children.Add(_box);
+        // eckiger Stil: zwei abgeschnittene Ecken (oben rechts, unten links) wie bei Platinen-Bauteilen
+        if (R.Angular)
+            foreach (bool top in new[] { true, false })
+            {
+                var n2 = new Path
+                {
+                    Data = Geometry.Parse(top ? "M0,0 L12,0 L12,12 Z" : "M0,0 L12,12 L0,12 Z"), Fill = R.B("Bg"), IsHitTestVisible = false,
+                    Width = 12, Height = 12, HorizontalAlignment = top ? HorizontalAlignment.Right : HorizontalAlignment.Left, VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom,
+                };
+                var cut = new Line { X1 = 0, Y1 = top ? 0 : 0, X2 = 12, Y2 = 12, StrokeThickness = 1.5, IsHitTestVisible = false, Width = 12, Height = 12,
+                    HorizontalAlignment = n2.HorizontalAlignment, VerticalAlignment = n2.VerticalAlignment };
+                outer.Children.Add(n2); outer.Children.Add(cut); _notches.Add((n2, cut));
+            }
+        outer.Children.Add(_dash);
         Content = outer;
         MouseEnter += (_, _) => _box.Background = R.B("Surface2");
         MouseLeave += (_, _) => _box.Background = R.B("Surface");
@@ -183,10 +204,17 @@ public sealed class NodeView : UserControl
         _sub.TextWrapping = Node.Kind == NodeKind.Bus ? TextWrapping.Wrap : TextWrapping.NoWrap;
         _gain.Text = Node.GainDb != 0 ? R.Db(Node.GainDb) : "";
         _muteIcon.Visibility = Node.Mute ? Visibility.Visible : Visibility.Collapsed;
-        double tl = joinTop ? 0 : 10, bl = joinBottom ? 0 : 10;
+        double tl = joinTop ? 0 : R.Rad(10), bl = joinBottom ? 0 : R.Rad(10);
         _box.CornerRadius = new CornerRadius(tl, tl, bl, bl);
         _box.BorderBrush = R.B(Node.Kind == NodeKind.Bus ? "Accent" : Connected ? "LineStrong" : "Line");
         _box.Opacity = locked ? 0.55 : Connected || Node.Kind == NodeKind.Bus ? 1 : 0.72;
+        for (int i = 0; i < _notches.Count; i++)
+        {
+            var (f, c) = _notches[i];
+            bool hide = i == 0 ? joinTop : joinBottom;   // zusammenhängende Kabel-Kästen: an der Fuge keine Ecke
+            f.Visibility = c.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
+            c.Stroke = _box.BorderBrush; c.Opacity = _box.Opacity;
+        }
         _iconHost.Children.Clear();
         var img = Node.Kind is NodeKind.App or NodeKind.Target ? R.AppIcon(Node.Path) : null;
         if (img != null) _iconHost.Children.Add(new Image { Source = img, Width = 22, Height = 22 });

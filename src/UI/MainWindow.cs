@@ -71,13 +71,14 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(caps, Dock.Right); bar.Children.Add(caps);
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 18, 0) };
         brand.Children.Add(R.Merge(17));
-        var bt = R.Text("SoundMerge", 14, bold: true); bt.Margin = new Thickness(9, 0, 0, 0); brand.Children.Add(bt);
+        var bt = R.Text(R.Angular ? "SOUNDMERGE" : "SoundMerge", 14, bold: true); bt.Margin = new Thickness(9, 0, 0, 0); brand.Children.Add(bt);
+        if (R.Angular) bt.Foreground = R.B("Accent");
         DockPanel.SetDock(brand, Dock.Left); bar.Children.Add(brand);
         _profile = Chrome(new Button { Style = R.S("Ghost"), ToolTip = "Profil wechseln, anlegen, umbenennen" });
         _profile.Click += (_, _) => ProfileMenu();
         DockPanel.SetDock(_profile, Dock.Left); bar.Children.Add(_profile);
         // Ansicht: Brett | Tabelle
-        var seg = new Border { Background = R.B("Bg"), BorderBrush = R.B("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(3), Margin = new Thickness(18, 0, 0, 0) };
+        var seg = new Border { Background = R.B("Bg"), BorderBrush = R.B("Line"), BorderThickness = new Thickness(1), CornerRadius = R.CR(8), Padding = new Thickness(3), Margin = new Thickness(18, 0, 0, 0) };
         var segp = new StackPanel { Orientation = Orientation.Horizontal }; seg.Child = segp;
         Button Seg(string t, string view) { var b = Chrome(new Button { Content = t, Style = R.S("Ghost"), Padding = new Thickness(14, 3, 14, 3), MinHeight = 26 }); b.Click += (_, _) => SetView(view); segp.Children.Add(b); return b; }
         _viewBoard = Seg("Brett", "board"); _viewTable = Seg("Tabelle", "table");
@@ -86,7 +87,8 @@ public sealed class MainWindow : Window
         _power.Click += (_, _) => SetOn(!_on);
         DockPanel.SetDock(_power, Dock.Right); bar.Children.Add(_power);
         var undo = Chrome(IconButton("\uE7A7", "Rückgängig (Strg+Z)", Undo)); var redo = Chrome(IconButton("\uE7A6", "Wiederholen (Strg+Y)", Redo));
-        var ur = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0) }; ur.Children.Add(undo); ur.Children.Add(redo);
+        Button style = null!; style = Chrome(IconButton("\uE790", "Stil wählen (Standard, Neon Rot, Neon Gelb/Blau)", () => ThemeMenu(style)));
+        var ur = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0) }; ur.Children.Add(style); ur.Children.Add(undo); ur.Children.Add(redo);
         DockPanel.SetDock(ur, Dock.Right); bar.Children.Add(ur);
         bar.Children.Add(new Border());
         foreach (FrameworkElement f in bar.Children) f.VerticalAlignment = f == caps ? VerticalAlignment.Stretch : VerticalAlignment.Center;
@@ -118,7 +120,7 @@ public sealed class MainWindow : Window
         Add(new Border { Child = sb, BorderBrush = R.B("Line"), BorderThickness = new Thickness(0, 1, 0, 0) }, 4);
 
         _toastText = R.Text("", 13); _toastText.TextWrapping = TextWrapping.Wrap;
-        _toast = new Border { Child = _toastText, Background = R.B("Surface2"), BorderBrush = R.B("Warn"), BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 9, 14, 9), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 16), Visibility = Visibility.Collapsed };
+        _toast = new Border { Child = _toastText, Background = R.B("Surface2"), BorderBrush = R.B("Warn"), BorderThickness = new Thickness(1.5), CornerRadius = R.CR(8), Padding = new Thickness(14, 9, 14, 9), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 16), Visibility = Visibility.Collapsed };
         Add(_toast, 2);
         _overlay = new Border { Background = new SolidColorBrush(Color.FromArgb(0xB0, 0x08, 0x09, 0x0D)), Visibility = Visibility.Collapsed };
         Grid.SetRowSpan(_overlay, 5); _root.Children.Add(_overlay);
@@ -137,7 +139,10 @@ public sealed class MainWindow : Window
         Board.WheelGain += (n, d) => { n.GainDb = Math.Clamp(n.GainDb + d, -60, 12); Commit(); };
         _mx.DevicesChanged += l => Dispatcher.BeginInvoke(() => { if (_g.SyncDevices(l)) Commit(undo: false); else Reload(); });
         _mx.StatusChanged += () => Dispatcher.BeginInvoke(ShowStatus);
-        StateChanged += (_, _) => { bool m = WindowState == WindowState.Maximized; _max.Content = m ? "\uE923" : "\uE922"; _root.Margin = m ? new Thickness(7) : new Thickness(0); };
+        // maximiert ragt ein Fenster mit eigener Titelleiste \u00FCber den Bildschirm hinaus \u2192 genau diesen \u00DCberstand als Rand;
+        // auch beim Start schon maximiert (sonst fehlte der Rand: nach dem Stilwechsel war alles zu gro\u00DF und abgeschnitten)
+        StateChanged += (_, _) => Dispatcher.BeginInvoke(FitMaximized, DispatcherPriority.Loaded);
+        Loaded += (_, _) => FitMaximized();
         PreviewKeyDown += Keys;
         _levels = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
         _levels.Tick += (_, _) => { if (WindowState != WindowState.Minimized && IsVisible) { Board.SetLevels(_mx.TakeLevels(_g)); Stats(); } };
@@ -194,6 +199,39 @@ public sealed class MainWindow : Window
         return any;
     }
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct RECT { public int L, T, Rt, B; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT Monitor, Work; public uint Flags; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+
+    void FitMaximized()
+    {
+        bool m = WindowState == WindowState.Maximized;
+        _max.Content = m ? "" : "";
+        var th = new Thickness(0);
+        if (m)
+        {
+            var h = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var mi = new MONITORINFO { Size = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+            if (h != IntPtr.Zero && GetWindowRect(h, out var r) && GetMonitorInfo(MonitorFromWindow(h, 2), ref mi))
+            {
+                var d = VisualTreeHelper.GetDpi(this);
+                th = new Thickness(Math.Max(0, mi.Work.L - r.L) / d.DpiScaleX, Math.Max(0, mi.Work.T - r.T) / d.DpiScaleY,
+                                   Math.Max(0, r.Rt - mi.Work.Rt) / d.DpiScaleX, Math.Max(0, r.B - mi.Work.B) / d.DpiScaleY);
+            }
+            else th = new Thickness(7);
+        }
+        _root.Margin = th;
+    }
+
+    /// <summary>Nach dem Stilwechsel sanft einblenden statt hart umzuspringen.</summary>
+    public void FadeIn()
+    {
+        _root.Opacity = 0;
+        _root.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+    }
+
     T Chrome<T>(T el) where T : UIElement { WindowChrome.SetIsHitTestVisibleInChrome(el, true); return el; }
     void Add(UIElement e, int row) { Grid.SetRow(e, row); _root.Children.Add(e); }
 
@@ -206,7 +244,7 @@ public sealed class MainWindow : Window
     FrameworkElement Head(string title, HorizontalAlignment al, params (string, Action)[] add)
     {
         var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = al, VerticalAlignment = VerticalAlignment.Center, Width = al == HorizontalAlignment.Center ? double.NaN : NodeView.DevW };
-        var t = R.Text(title, 18, bold: true); t.Margin = new Thickness(2, 0, 10, 2); p.Children.Add(t);
+        var t = R.Text(R.Angular ? title.ToUpperInvariant() : title, 18, bold: true); t.Margin = new Thickness(2, 0, 10, 2); p.Children.Add(t);
         foreach (var (name, a) in add)
         {
             var c = new StackPanel { Orientation = Orientation.Horizontal };
@@ -383,6 +421,18 @@ public sealed class MainWindow : Window
     static void Item(ContextMenu m, string t, Action a, bool check = false) { var i = new MenuItem { Header = t.Replace("_", "__"), IsChecked = check }; i.Click += (_, _) => a(); m.Items.Add(i); }
     static void Red(ContextMenu m) { if (m.Items[^1] is MenuItem i) i.Foreground = R.B("Danger"); }
     static void Open(ContextMenu m, UIElement at) { m.PlacementTarget = at; m.IsOpen = true; }
+
+    // ---------- Stil ----------
+
+    /// <summary>Stil gewechselt: Program baut das Fenster neu (Ton läuft weiter).</summary>
+    public event Action<string>? ThemeRequested;
+
+    void ThemeMenu(UIElement at)
+    {
+        var m = new ContextMenu();
+        foreach (var t in Themes.All) Item(m, t.Name, () => { if (t.Id != _set.Theme) ThemeRequested?.Invoke(t.Id); }, t.Id == Themes.Current.Id);
+        Open(m, at);
+    }
 
     // ---------- Profile ----------
 
@@ -598,7 +648,7 @@ public sealed class MainWindow : Window
         }
         DockPanel.SetDock(row, Dock.Bottom); p.Children.Add(row);
         p.Children.Add(body);
-        var box = new Border { Child = p, Background = R.B("Surface"), BorderBrush = R.B("LineStrong"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Width = 460, MaxHeight = 620, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var box = new Border { Child = p, Background = R.B("Surface"), BorderBrush = R.B("LineStrong"), BorderThickness = new Thickness(1), CornerRadius = R.CR(12), Width = 460, MaxHeight = 620, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         KeyboardNavigation.SetTabNavigation(box, KeyboardNavigationMode.Cycle);
         box.PreviewKeyDown += (_, k) => { if (k.Key == Key.Escape) { CloseDialog(); k.Handled = true; } };
         _overlay.Child = box; _overlay.Visibility = Visibility.Visible;
