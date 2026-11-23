@@ -15,6 +15,15 @@
   <SolidColorBrush x:Key="Warn" Color="#F5B83D"/>
   <SolidColorBrush x:Key="Danger" Color="#F26D6D"/>
   <SolidColorBrush x:Key="Hover" Color="#12FFFFFF"/>
+  <!-- Leitungsfarben je Quelle (Virtual Inputs nehmen Accent); Reihenfolge = Vergabe -->
+  <SolidColorBrush x:Key="Src0" Color="#60A5FA"/>
+  <SolidColorBrush x:Key="Src1" Color="#2DD4BF"/>
+  <SolidColorBrush x:Key="Src2" Color="#A78BFA"/>
+  <SolidColorBrush x:Key="Src3" Color="#F472B6"/>
+  <SolidColorBrush x:Key="Src4" Color="#FBBF24"/>
+  <SolidColorBrush x:Key="Src5" Color="#A3E635"/>
+  <SolidColorBrush x:Key="Src6" Color="#38BDF8"/>
+  <SolidColorBrush x:Key="Src7" Color="#E879F9"/>
   <FontFamily x:Key="Font">Segoe UI Variable Text, Segoe UI</FontFamily>
   <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 

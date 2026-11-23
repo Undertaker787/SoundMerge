@@ -14,8 +14,12 @@ public sealed class Board : Canvas
     readonly Dictionary<string, NodeView> _views = new();
     readonly LineLayer _lines;
     readonly LineLayer _drag;
-    readonly List<(Edge E, List<Point> Pts, Geometry Geo)> _paths = [];
+    readonly List<(Edge E, Wire W, Geometry Geo)> _paths = [];
     readonly List<UIElement> _extras = [];
+    readonly Dictionary<string, Brush> _color = new();
+    /// <summary>Geräte ohne Leitung eingeklappt (links/rechts).</summary>
+    public bool FoldIn { get; private set; } = true;
+    public bool FoldOut { get; private set; } = true;
     string? _selNode, _selEdge, _hoverEdge;
     NodeView? _from, _press;
     Point _pressAt, _dragPos;
@@ -51,12 +55,44 @@ public sealed class Board : Canvas
 
     public NodeView? View(string id) => _views.GetValueOrDefault(id);
 
+    bool Conn(Node n) => Graph.Edges.Any(e => e.From == n.Id || e.To == n.Id);
+    bool Free(Node n) => n.IsDevice && !Conn(n);
+    bool Shown(Node n) => !n.Hidden && !(Free(n) && (n.IsInput ? FoldIn : FoldOut));
+    int FreeCount(bool left) => Graph.Nodes.Count(n => !n.Hidden && Free(n) && (left ? n.IsInput : n.IsOutput));
+
+    public void SetFold(bool? left, bool? right)
+    {
+        if (left is { } a) FoldIn = a;
+        if (right is { } b) FoldOut = b;
+        Load(Graph);
+    }
+
+    /// <summary>Gerät sichtbar machen, auch wenn es (noch) keine Leitung hat.</summary>
+    public void Reveal(Node n) { if (n.IsDevice && !Conn(n)) SetFold(n.IsInput ? false : null, n.IsOutput ? false : null); }
+
+    /// <summary>Farbe der Leitungen einer Quelle (Virtual Inputs: Akzent).</summary>
+    public Brush ColorOf(string id) => _color.GetValueOrDefault(id) ?? R.B("LineStrong");
+
+    void AssignColors()
+    {
+        _color.Clear();
+        // jede Quelle behält ihre Farbe; neue bekommen die erste freie
+        foreach (var n in Graph.Nodes.Where(n => n.IsInput && n.Color == null && Graph.Edges.Any(e => e.From == n.Id)))
+        {
+            var used = Graph.Nodes.Where(x => x.IsInput && x.Color != null && !x.Hidden).Select(x => x.Color!.Value % 8).ToHashSet();
+            n.Color = Enumerable.Range(0, 8).FirstOrDefault(i => !used.Contains(i), Graph.Nodes.Count(x => x.Color != null) % 8);
+        }
+        foreach (var n in Graph.Nodes.Where(n => n.IsInput && n.Color != null)) _color[n.Id] = R.B("Src" + n.Color!.Value % 8);
+        foreach (var n in Graph.Nodes.Where(n => n.Kind == NodeKind.Bus)) _color[n.Id] = R.B("Accent");
+    }
+
     public void Load(Graph g)
     {
         Graph = g;
-        foreach (var id in _views.Keys.Where(id => g.Find(id) is not { Hidden: false } n || !ReferenceEquals(n, _views[id].Node)).ToList())
+        AssignColors();
+        foreach (var id in _views.Keys.Where(id => g.Find(id) is not { } n || !Shown(n) || !ReferenceEquals(n, _views[id].Node)).ToList())
         { Children.Remove(_views[id]); _views.Remove(id); }
-        foreach (var n in g.Nodes.Where(n => !n.Hidden))
+        foreach (var n in g.Nodes.Where(Shown))
             if (!_views.ContainsKey(n.Id))
             {
                 var v = new NodeView(n);
@@ -76,10 +112,13 @@ public sealed class Board : Canvas
         return a.Kind == NodeKind.Out && b.Kind == NodeKind.Out && i > 0 && j > 0 && a.Name[i..] == b.Name[j..] && a.Name.Contains("VB-Audio");
     }
 
+    /// <summary>0 = Gerät mit Leitung, 1 = Programm, 2 = Gerät ohne Leitung (unter „… ohne Leitung“).</summary>
+    int Group(Node n) => Free(n) ? 2 : n.IsDevice ? 0 : 1;
+
     IEnumerable<Node> Column(bool left)
     {
-        var l = Graph.Nodes.Where(n => !n.Hidden && (left ? n.IsInput : n.IsOutput));
-        return l.OrderBy(n => n.IsDevice ? 0 : 1).ThenBy(n => n.Kind == NodeKind.Mic ? 0 : 1)
+        var l = Graph.Nodes.Where(n => _views.ContainsKey(n.Id) && (left ? n.IsInput : n.IsOutput));
+        return l.OrderBy(Group).ThenBy(n => n.Kind == NodeKind.Mic ? 0 : 1)
             .ThenBy(n => n.Kind == NodeKind.Out ? n.Name[Math.Max(0, n.Name.IndexOf('('))..] : "").ThenBy(n => n.IsDevice ? n.Name : "");
     }
 
@@ -88,7 +127,7 @@ public sealed class Board : Canvas
         double w = Math.Max(ActualWidth, 860);
         foreach (var x in _extras) Children.Remove(x);
         _extras.Clear();
-        double h1 = Place(Column(true).ToList(), Pad, 0);
+        double h1 = Place(Column(true).ToList(), Pad, 0, true);
         // Output so versetzen, dass keine Zeile auf gleicher Höhe mit einer Input-Zeile liegt – sonst sähen
         // zwei Leitungen, die sich nur auf gleicher Höhe treffen, wie eine einzige aus
         var left = Column(true).ToList(); var right = Column(false).ToList();
@@ -96,11 +135,11 @@ public sealed class Board : Canvas
         double bestOff = 0, bestGap = -1;
         for (double off = 0; off <= 40; off += 2)
         {
-            Place(right, w - Pad - NodeView.DevW, off);
+            Place(right, w - Pad - NodeView.DevW, off, false);
             double gap = ly.Count == 0 || right.Count == 0 ? 0 : right.Min(n => ly.Min(y => Math.Abs(y - Mid(n.Id))));
             if (gap > bestGap + 0.5) { bestGap = gap; bestOff = off; }
         }
-        double h = Math.Max(h1, Place(right, w - Pad - NodeView.DevW, bestOff));
+        double h = Math.Max(h1, Place(right, w - Pad - NodeView.DevW, bestOff, false));
 
         // Virtual Inputs: nahe an ihren Leitungen, aber nie auf einer durchlaufenden Leitung
         var block = Graph.Edges.Where(e => Graph.Find(e.From)?.IsInput == true && Graph.Find(e.To)?.Kind == NodeKind.Out && Vis(e))
@@ -126,14 +165,17 @@ public sealed class Board : Canvas
         Repaint();
     }
 
-    double Place(List<Node> col, double x, double off)
+    double Place(List<Node> col, double x, double off, bool left)
     {
         foreach (var old in _extras.Where(r => Math.Abs(GetLeft(r) - x) < 1).ToList()) { Children.Remove(old); _extras.Remove(old); }
         double y = Top + off;
+        int free = FreeCount(left);
+        bool foldDone = false;
         for (int i = 0; i < col.Count; i++)
         {
             var n = col[i];
-            if (i > 0 && col[i - 1].IsDevice != n.IsDevice)   // Trennstrich Geräte | Programme
+            if (Group(n) == 2 && !foldDone) { y = FoldRow(x, y, left, free); foldDone = true; }
+            else if (i > 0 && Group(col[i - 1]) == 0 && Group(n) == 1)   // Trennstrich Geräte | Programme
             {
                 var r = new System.Windows.Shapes.Rectangle { Width = NodeView.DevW, Height = 2, Fill = R.B("Line"), RadiusX = 1, RadiusY = 1 };
                 SetLeft(r, x); SetTop(r, y + 6); Children.Add(r); _extras.Add(r);
@@ -144,8 +186,33 @@ public sealed class Board : Canvas
             bool join = i + 1 < col.Count && SameCable(n, col[i + 1]);
             y += NodeView.DevH + (join ? -1.5 : 12);
         }
+        if (!foldDone && free > 0) y = FoldRow(x, y, left, free);
         return y;
     }
+
+    /// <summary>„3 Geräte ohne Leitung“ – zum Auf- und Zuklappen.</summary>
+    double FoldRow(double x, double y, bool left, int free)
+    {
+        bool folded = left ? FoldIn : FoldOut;
+        var frame = new System.Windows.Shapes.Rectangle { RadiusX = 10, RadiusY = 10, Stroke = R.B("Line"), StrokeThickness = 1.5, StrokeDashArray = [3, 2.5] };
+        var c = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        var ic = R.Icon(folded ? "" : "", 10, "Muted"); ic.Width = 14; ic.Margin = new Thickness(0, 1, 8, 0);
+        c.Children.Add(ic); c.Children.Add(R.Text($"{free} {(free == 1 ? "Gerät" : "Geräte")} ohne Leitung", 12.5, "Muted"));
+        var g = new Grid { Width = NodeView.DevW, Height = 36, Background = Brushes.Transparent, Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = R.S("Focus"), Tag = left ? "fold-in" : "fold-out" };
+        g.Children.Add(frame); g.Children.Add(c);
+        System.Windows.Automation.AutomationProperties.SetName(g, $"{free} {(free == 1 ? "Gerät" : "Geräte")} ohne Leitung {(folded ? "aufklappen" : "zuklappen")}");
+        void Toggle() => SetFold(left ? !FoldIn : null, left ? null : !FoldOut);
+        g.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        g.MouseLeftButtonUp += (_, e) => { Toggle(); e.Handled = true; };
+        g.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { Toggle(); e.Handled = true; } };
+        g.MouseEnter += (_, _) => frame.Stroke = R.B("LineStrong");
+        g.MouseLeave += (_, _) => frame.Stroke = R.B("Line");
+        SetLeft(g, x); SetTop(g, y); SetZIndex(g, 2); Children.Add(g); _extras.Add(g);
+        return y + 36 + 12;
+    }
+
+    /// <summary>Klapp-Zeile unter dem Mauszeiger (beim Ziehen klappt sie von selbst auf).</summary>
+    FrameworkElement? FoldAt(Point p) => _extras.OfType<FrameworkElement>().FirstOrDefault(f => f.Tag is string t && t.StartsWith("fold") && new Rect(GetLeft(f), GetTop(f), f.Width, f.Height).Contains(p));
 
     /// <summary>Texte/Zustände der Kästen neu setzen (ohne Anordnung).</summary>
     public void Refresh()
@@ -161,7 +228,11 @@ public sealed class Board : Canvas
             }
         }
         foreach (var b in Graph.Nodes.Where(n => n.Kind == NodeKind.Bus))
-            if (_views.TryGetValue(b.Id, out var v)) v.Update(Graph, Status.GetValueOrDefault(b.Id), Running, false, "", false, false, BusSub(b));
+            if (_views.TryGetValue(b.Id, out var v))
+            {
+                v.Update(Graph, Status.GetValueOrDefault(b.Id), Running, false, "", false, false, BusSub(b));
+                v.SetMix(Graph.Incoming(b.Id).Select(e => (Graph.Find(e.From)!, e)).Select(x => (x.Item1.Label, ColorOf(x.Item1.Id), x.e.Mute || x.Item1.Mute)));
+            }
         UpdateSelection();
     }
 
@@ -173,20 +244,16 @@ public sealed class Board : Canvas
     void BuildPaths(double w, double bx)
     {
         _paths.Clear();
-        double a0 = Pad + NodeView.DevW + 12, a1 = bx - 10, b0 = bx + NodeView.BusW + 10, b1 = w - Pad - NodeView.DevW - 12;
-        // je Quelle eine Spur → gemeinsamer Stamm, der sich verzweigt
-        var srcA = Graph.Edges.Where(Vis).Select(e => e.From).Where(id => Graph.Find(id)!.IsInput).Distinct().OrderByDescending(Mid).ToList();
-        var srcB = Graph.Edges.Where(Vis).Select(e => e.From).Where(id => Graph.Find(id)!.Kind == NodeKind.Bus).Distinct().OrderByDescending(Mid).ToList();
-        double Lane(List<string> l, string id, double lo, double hi) => lo + (hi - lo) * (l.IndexOf(id) + 1) / (l.Count + 1);
-        foreach (var e in Graph.Edges.Where(Vis))
-        {
-            var p = OutPort(_views[e.From]); var q = InPort(_views[e.To]);
-            bool fromBus = Graph.Find(e.From)!.Kind == NodeKind.Bus;
-            double lx = fromBus ? Lane(srcB, e.From, b0, b1) : Lane(srcA, e.From, a0, a1);
-            List<Point> pts = Math.Abs(p.Y - q.Y) < 0.5 ? [p, q] : [p, new(lx, p.Y), new(lx, q.Y), q];
-            _paths.Add((e, pts, Round(pts)));
-        }
+        // senkrechte Stücke nur zwischen den Spalten, nie in der Merge-Spalte
+        var zones = new List<(double, double)> { (Pad + NodeView.DevW, bx - 22), (bx + NodeView.BusW + 22, w - Pad - NodeView.DevW) };
+        var blocks = _views.Values.Select(v => (v.Node.Id, new Rect(GetLeft(v) - 6, GetTop(v) - 6, v.Width + 12, v.Height + 12))).ToList();
+        var wires = Graph.Edges.Where(Vis).Select(e => new Wire { Id = e.Id, From = e.From, To = e.To, P = OutPort(_views[e.From]), Q = InPort(_views[e.To]) }).ToList();
+        Router.Route(wires, zones, blocks);
+        foreach (var wi in wires) _paths.Add((Graph.Edges.First(e => e.Id == wi.Id), wi, Router.Geometry(wi)));
     }
+
+    /// <summary>Kreuzungen insgesamt (für den Selbsttest).</summary>
+    public int Crossings => _paths.Sum(p => p.W.Crossings);
 
     static Geometry Round(List<Point> pts, double rad = 16)
     {
@@ -210,12 +277,9 @@ public sealed class Board : Canvas
 
     // ---------- Zeichnen ----------
 
-    static Color Mix(Color a, Color b, double t) => Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
-
     public void Repaint()
     {
         using var dc = _lines.Open();
-        Color quiet = ((SolidColorBrush)R.B("LineStrong")).Color, loud = ((SolidColorBrush)R.B("Accent")).Color, txt = ((SolidColorBrush)R.B("Muted")).Color;
         // ✕ an unverbundenen Anschlüssen, wie auf der Skizze
         foreach (var v in _views.Values)
             if (v.Node.Kind != NodeKind.Bus && !v.Connected)
@@ -227,15 +291,19 @@ public sealed class Board : Canvas
                 var c = new Point(p.X + 17 * s, p.Y);
                 dc.DrawLine(pen, new(c.X - 4, c.Y - 4), new(c.X + 4, c.Y + 4)); dc.DrawLine(pen, new(c.X - 4, c.Y + 4), new(c.X + 4, c.Y - 4));
             }
-        foreach (var (e, pts, geo) in _paths.OrderBy(p => p.E.Id == _selEdge ? 1 : 0))
+        var pills = new List<(Point P, Brush C)>();
+        foreach (var (e, wi, geo) in _paths.OrderBy(p => p.E.Id == _selEdge || p.E.Id == _hoverEdge ? 1 : 0))
         {
             bool sel = e.Id == _selEdge, hov = e.Id == _hoverEdge;
             bool mute = e.Mute || Graph.Find(e.From)?.Mute == true || Graph.Find(e.To)?.Mute == true;
-            double lv = 0;
-            if (Running && !mute && _views.TryGetValue(e.From, out var v)) lv = Math.Clamp((20 * Math.Log10(Math.Max(v.Level, 1e-4)) + 55) / 45, 0, 1);
-            var col = mute ? quiet : Mix(hov ? txt : quiet, loud, lv);
-            var pen = new Pen(new SolidColorBrush(col), hov || sel ? 4.5 : 3.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
-            if (mute) { pen.Thickness = 2.5; pen.DashStyle = new DashStyle([0.5, 3], 0); }
+            // Farbe = Quelle; im Betrieb zeigt die Deckkraft den Pegel
+            double alpha = mute ? 0.75 : 1;
+            if (Running && !mute && _views.TryGetValue(e.From, out var v)) alpha = 0.35 + 0.65 * Math.Clamp((20 * Math.Log10(Math.Max(v.Level, 1e-4)) + 55) / 45, 0, 1);
+            if (hov || sel) alpha = 1;
+            var col = ColorOf(e.From);
+            var pen = new Pen(new SolidColorBrush(((SolidColorBrush)col).Color) { Opacity = alpha }, hov || sel ? 3.8 : 2.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            if (mute) { pen.Thickness = hov || sel ? 3.2 : 2.4; pen.DashStyle = new DashStyle([0.5, 2.6], 0); }
+            if (e.Mute) pills.Add((wi.X - (wi.P.X + Router.Fan) > 80 ? new Point((wi.P.X + Router.Fan + wi.X) / 2, wi.Ys) : PointOn(geo, 0.5), col));
             if (sel)
             {
                 if (!ReferenceEquals(_outlineOf, geo))   // teuer, daher nur einmal je Verlauf
@@ -248,16 +316,32 @@ public sealed class Board : Canvas
             }
             dc.DrawGeometry(null, pen, geo);
         }
-        // Anschlusspunkte
+        // „stumm“ direkt auf der Leitung
+        double dip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        foreach (var (p, c) in pills)
+        {
+            var ft = new FormattedText("stumm", System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new Typeface((FontFamily)Application.Current.FindResource("Font"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), 11, R.B("Muted"), dip);
+            var r = new Rect(p.X - ft.Width / 2 - 8, p.Y - 9.5, ft.Width + 16, 19);
+            dc.DrawRoundedRectangle(R.B("Bg"), new Pen(c, 1), r, 9.5, 9.5);
+            dc.DrawText(ft, new Point(r.X + 8, r.Y + (19 - ft.Height) / 2));
+        }
+        // Anschlusspunkte; bei Quellen in deren Farbe
         foreach (var v in _views.Values)
         {
             if (v.Locked) continue;
             var k = v.Node.Kind;
-            void Dot(Point p) { dc.DrawEllipse(R.B("Bg"), new Pen(v.Connected || k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), p, 5, 5); }
-            if (v.Node.IsInput || k == NodeKind.Bus) Dot(OutPort(v));
-            if (v.Node.IsOutput || k == NodeKind.Bus) Dot(InPort(v));
+            if (v.Node.IsInput || k == NodeKind.Bus)
+            {
+                bool src = v.Connected && Graph.Edges.Any(e => e.From == v.Node.Id);
+                dc.DrawEllipse(src ? ColorOf(v.Node.Id) : R.B("Bg"), new Pen(src ? ColorOf(v.Node.Id) : k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), OutPort(v), 5, 5);
+            }
+            if (v.Node.IsOutput || k == NodeKind.Bus)
+                dc.DrawEllipse(R.B("Bg"), new Pen(v.Connected || k == NodeKind.Bus ? R.B("Muted") : R.B("LineStrong"), 2), InPort(v), 5, 5);
         }
     }
+
+    static Point PointOn(Geometry g, double t) { PathGeometry.CreateFromGeometry(g).GetPointAtFractionLength(t, out var p, out _); return p; }
 
     void PaintDrag()
     {
@@ -288,12 +372,17 @@ public sealed class Board : Canvas
 
     public Edge? HitEdge(Point p)
     {
-        var pen = new Pen(Brushes.Black, 16);
-        // letzte zuerst; bei gemeinsamem Stamm gewinnt die Leitung, deren Ziel näher liegt
-        return _paths.Where(x => x.Geo.StrokeContains(pen, p)).OrderBy(x => Dist(p, x.Pts)).Select(x => x.E).FirstOrDefault();
+        // Spuren liegen 8 px auseinander: erst eng suchen, dann großzügiger
+        foreach (var wd in new[] { 7.0, 13, 19 })
+        {
+            var pen = new Pen(Brushes.Black, wd);
+            var hit = _paths.Where(x => x.Geo.StrokeContains(pen, p)).OrderByDescending(x => x.E.Id == _selEdge).Select(x => x.E).FirstOrDefault();
+            if (hit != null) return hit;
+        }
+        return null;
     }
-    static double Dist(Point p, List<Point> pts) => (pts[^1] - p).Length;
-    public Point PathPoint(string edgeId, double t) { var x = _paths.First(p => p.E.Id == edgeId); var pg = PathGeometry.CreateFromGeometry(x.Geo); pg.GetPointAtFractionLength(t, out var pt, out _); return pt; }
+    public Point PathPoint(string edgeId, double t) => PointOn(_paths.First(p => p.E.Id == edgeId).Geo, t);
+    public Geometry PathOf(string edgeId) => _paths.First(p => p.E.Id == edgeId).Geo;
 
     // ---------- Maus ----------
 
@@ -346,6 +435,8 @@ public sealed class Board : Canvas
         if (_from != null)
         {
             _dragPos = p;
+            // beim Ziehen über „… ohne Leitung“ klappen die Geräte auf
+            if (FoldAt(p) is { Tag: string t } && (t == "fold-in" ? FoldIn : FoldOut)) SetFold(t == "fold-in" ? false : null, t == "fold-out" ? false : null);
             var over = NodeAt(p);
             foreach (var v in _views.Values)
             {

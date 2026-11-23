@@ -20,7 +20,9 @@ public sealed class MainWindow : Window
     string _last = "";
 
     public readonly Board Board = new();
-    readonly Button _power, _profile, _max;
+    public readonly TableView Table = new();
+    readonly FrameworkElement _heads, _boardScroll;
+    readonly Button _power, _profile, _max, _viewBoard, _viewTable;
     readonly TextBlock _status, _right;
     readonly Border _inspector, _toast, _overlay;
     readonly TextBlock _toastText;
@@ -74,6 +76,12 @@ public sealed class MainWindow : Window
         _profile = Chrome(new Button { Style = R.S("Ghost"), ToolTip = "Profil wechseln, anlegen, umbenennen" });
         _profile.Click += (_, _) => ProfileMenu();
         DockPanel.SetDock(_profile, Dock.Left); bar.Children.Add(_profile);
+        // Ansicht: Brett | Tabelle
+        var seg = new Border { Background = R.B("Bg"), BorderBrush = R.B("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(3), Margin = new Thickness(18, 0, 0, 0) };
+        var segp = new StackPanel { Orientation = Orientation.Horizontal }; seg.Child = segp;
+        Button Seg(string t, string view) { var b = Chrome(new Button { Content = t, Style = R.S("Ghost"), Padding = new Thickness(14, 3, 14, 3), MinHeight = 26 }); b.Click += (_, _) => SetView(view); segp.Children.Add(b); return b; }
+        _viewBoard = Seg("Brett", "board"); _viewTable = Seg("Tabelle", "table");
+        DockPanel.SetDock(seg, Dock.Left); bar.Children.Add(seg);
         _power = Chrome(new Button { Style = R.S("Primary"), MinWidth = 118, Margin = new Thickness(0, 0, 14, 0) });
         _power.Click += (_, _) => SetOn(!_on);
         DockPanel.SetDock(_power, Dock.Right); bar.Children.Add(_power);
@@ -88,12 +96,18 @@ public sealed class MainWindow : Window
         heads.Children.Add(Head("Input", HorizontalAlignment.Left, ("Programm", () => PickApp(NodeKind.App, null)), ("Gerät", () => DeviceMenu(true))));
         heads.Children.Add(Head("Merge", HorizontalAlignment.Center, ("Virtual Input", AddBus)));
         heads.Children.Add(Head("Output", HorizontalAlignment.Right, ("Programm", () => PickApp(NodeKind.Target, null)), ("Gerät", () => DeviceMenu(false))));
-        Add(heads, 1);
+        Add(heads, 1); _heads = heads;
 
         var sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = Board, Focusable = false };
         Board.VerticalAlignment = VerticalAlignment.Top;
         sv.SizeChanged += (_, _) => Board.MinHeight = sv.ActualHeight;
-        Add(sv, 2);
+        Add(sv, 2); _boardScroll = sv;
+
+        Table.Margin = new Thickness(Board.Pad, 18, Board.Pad, 12);
+        Table.ColorOf = Board.ColorOf;
+        Table.IsCable = n => n.Kind == NodeKind.Out && _g.Nodes.Any(b => b.Kind == NodeKind.Bus && b.Cable != null && _g.SameCable(b.Cable, n));
+        Table.Cycle += CycleEdge;
+        Grid.SetRowSpan(Table, 2); Add(Table, 1);
 
         _inspector = new Border { Background = R.B("Bar"), BorderBrush = R.B("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed, Padding = new Thickness(20, 10, 20, 10) };
         Add(_inspector, 3);
@@ -135,8 +149,37 @@ public sealed class MainWindow : Window
             var rb = RestoreBounds; if (!rb.IsEmpty) _set.Window = [rb.Left, rb.Top, rb.Width, rb.Height];
             Store.Save(_set); Store.Save(_g);
         };
-        Reload();
+        SetView(set.View);
         ShowPower();
+    }
+
+    public string View => _set.View;
+
+    public void SetView(string view)
+    {
+        _set.View = view == "table" ? "table" : "board";
+        bool t = _set.View == "table";
+        Store.Save(_set);
+        _heads.Visibility = _boardScroll.Visibility = t ? Visibility.Collapsed : Visibility.Visible;
+        Table.Visibility = t ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (b, on) in new[] { (_viewBoard, !t), (_viewTable, t) })
+        {
+            b.Background = on ? R.B("Surface2") : Brushes.Transparent;
+            b.Foreground = R.B(on ? "Text" : "Muted");
+            b.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            AutomationProperties.SetItemStatus(b, on ? "gewählt" : "");
+        }
+        if (t) Board.SelectNode(null);
+        Reload();
+    }
+
+    /// <summary>Tabelle: aus → an → stumm → aus.</summary>
+    public void CycleEdge(Node a, Node b)
+    {
+        var e = _g.Edges.FirstOrDefault(x => x.From == a.Id && x.To == b.Id);
+        if (e == null) Connect(a, b);
+        else if (!e.Mute) { e.Mute = true; Commit(); }
+        else RemoveEdge(e);
     }
 
     /// <summary>Symbole der Programme, soweit sie laufen (bleiben danach gespeichert).</summary>
@@ -188,7 +231,12 @@ public sealed class MainWindow : Window
         if (_on) _mx.Apply(_g, true);
     }
 
-    void Reload() { Board.Running = _on; Board.Load(_g); BuildInspector(); ShowStatus(); _profile.Content = ProfileLabel(); }
+    void Reload()
+    {
+        Board.Running = _on; Board.Load(_g);
+        if (Table.Visibility == Visibility.Visible) Table.Load(_g);
+        BuildInspector(); ShowStatus(); _profile.Content = ProfileLabel();
+    }
 
     object ProfileLabel()
     {
@@ -303,7 +351,7 @@ public sealed class MainWindow : Window
         var m = new ContextMenu();
         var l = _g.Nodes.Where(n => n.IsDevice && n.Hidden && n.IsInput == left).ToList();
         if (l.Count == 0) { var mi = new MenuItem { Header = "Alle Geräte werden schon angezeigt", IsEnabled = false }; m.Items.Add(mi); }
-        foreach (var n in l) Item(m, n.Label + (n.Kind == NodeKind.Loop ? "  (Mitschnitt)" : ""), () => { n.Hidden = false; Commit(); });
+        foreach (var n in l) Item(m, n.Label + (n.Kind == NodeKind.Loop ? "  (Mitschnitt)" : ""), () => { n.Hidden = false; Commit(); Board.Reveal(n); Board.SelectNode(n.Id); });
         Open(m, _menuAt ?? Board);
     }
 
@@ -398,7 +446,7 @@ public sealed class MainWindow : Window
         bool native = e != null && _g.IsNative(e);
         if (isTarget || native)
         {
-            var info = R.Text(native ? "Direkt: Das Programm spielt selbst auf dieses Gerät (ohne Verzögerung). Lautstärke im Programm oder im Windows-Mixer."
+            var info = R.Text(native ? "Direkt: Das Programm spielt selbst auf dieses Gerät (ohne Verzögerung). Was im Programm fest auf ein Gerät eingestellt ist (z. B. Discord-Gespräche), folgt nur, wenn dort „Standard“ gewählt ist – Klingeln und Hinweise folgen immer."
                                      : "Windows gibt diesem Programm das Virtual Input als Standard-Mikrofon. Im Programm selbst muss das Eingabegerät auf „Standard“ stehen.", 12, "Muted");
             info.TextWrapping = TextWrapping.Wrap; info.Margin = new Thickness(24, 0, 24, 0); p.Children.Add(info);
         }

@@ -1,0 +1,121 @@
+using System.Windows;
+using System.Windows.Media;
+
+namespace SoundMerge.UI;
+
+/// <summary>Eine Leitung auf dem Brett: Anschluss P → waagerecht → senkrecht bei X → waagerecht → Anschluss Q.</summary>
+public sealed class Wire
+{
+    public string Id = "", From = "", To = "";
+    public Point P, Q;
+    /// <summary>Versatz am Anfang/Ende, damit mehrere Leitungen am selben Anschluss nebeneinander laufen.</summary>
+    public double Ds, De;
+    public double X;
+    public int Crossings;
+    public double Ys => P.Y + Ds;
+    public double Ye => Q.Y + De;
+}
+
+/// <summary>
+/// Leitungen auf einem unsichtbaren Raster (Undertakers Idee): das senkrechte Stück liegt auf einer Rasterlinie.
+/// Teilen sich Leitungen eine Linie, bekommen sie eigene Spuren daneben (bis 3), sonst die nächste Linie.
+/// Gewählt wird die Spur mit den wenigsten Kreuzungen; Überlappen ist verboten.
+/// </summary>
+public static class Router
+{
+    public const double Grid = 40, Fan = 24, Lane = 8;
+
+    readonly record struct Seg(bool H, double C, double A, double B);
+
+    static IEnumerable<Seg> Segs(Wire w, double x)
+    {
+        double fx = w.P.X + Fan, ex = w.Q.X - Fan;
+        yield return new(true, w.Ys, Math.Min(fx, x), Math.Max(fx, x));
+        yield return new(false, x, Math.Min(w.Ys, w.Ye), Math.Max(w.Ys, w.Ye));
+        yield return new(true, w.Ye, Math.Min(x, ex), Math.Max(x, ex));
+    }
+
+    static double Cost(Seg s, Seg t)
+    {
+        if (s.H == t.H)
+            // auf derselben Linie: nicht überlappen und Abstand halten, sonst sehen zwei Leitungen wie eine aus
+            return Math.Abs(s.C - t.C) < 4 && Math.Min(s.B, t.B) - Math.Max(s.A, t.A) > -20 ? 1000 : 0;
+        var (h, v) = s.H ? (s, t) : (t, s);
+        return v.C > h.A + 1 && v.C < h.B - 1 && h.C > v.A + 1 && h.C < v.B - 1 ? 10 : 0;
+    }
+
+    /// <param name="zones">erlaubte Bereiche für das senkrechte Stück (zwischen den Spalten)</param>
+    /// <param name="blocks">Kästen, durch die keine Leitung laufen darf (die eigenen Enden ausgenommen)</param>
+    public static void Route(List<Wire> wires, IList<(double A, double B)> zones, IList<(string Id, Rect R)> blocks)
+    {
+        foreach (var g in wires.GroupBy(w => w.From))
+        {
+            var l = g.OrderBy(w => w.Q.Y).ThenBy(w => w.Q.X).ToList();
+            for (int i = 0; i < l.Count; i++) l[i].Ds = (i - (l.Count - 1) / 2.0) * Lane;
+        }
+        foreach (var g in wires.GroupBy(w => w.To))
+        {
+            var l = g.OrderBy(w => w.Ys).ThenBy(w => w.P.X).ToList();
+            for (int i = 0; i < l.Count; i++) l[i].De = (i - (l.Count - 1) / 2.0) * Lane;
+        }
+        var placed = new List<(Wire W, List<Seg> S)>();
+        foreach (var w in wires.OrderByDescending(w => Math.Abs(w.Ye - w.Ys)).ThenBy(w => w.Id))
+        {
+            double best = double.MaxValue, bx = (w.P.X + w.Q.X) / 2;
+            foreach (var (za, zb) in zones)
+            {
+                double lo = Math.Max(za, w.P.X + Fan + 14), hi = Math.Min(zb, w.Q.X - Fan - 14), mid = (za + zb) / 2;
+                if (hi < lo) continue;
+                for (double g = Math.Floor(lo / Grid) * Grid; g <= hi + Grid; g += Grid)
+                    foreach (var off in new[] { 0, -Lane, Lane })
+                    {
+                        double x = g + off;
+                        if (x < lo || x > hi) continue;
+                        double c = Math.Abs(x - mid) * 0.02 + (off == 0 ? 0 : 0.5);
+                        foreach (var s in Segs(w, x))
+                        {
+                            foreach (var (id, r) in blocks)
+                                if (id != w.From && id != w.To && Hits(s, r)) c += 1000;
+                            foreach (var p in placed) foreach (var t in p.S) c += Cost(s, t);
+                        }
+                        if (c < best) { best = c; bx = x; }
+                    }
+            }
+            w.X = bx;
+            w.Crossings = best == double.MaxValue ? 0 : (int)Math.Round(best % 1000 / 10);
+            placed.Add((w, Segs(w, bx).ToList()));
+        }
+    }
+
+    static bool Hits(Seg s, Rect r) => s.H
+        ? s.C > r.Top && s.C < r.Bottom && s.B > r.Left && s.A < r.Right
+        : s.C > r.Left && s.C < r.Right && s.B > r.Top && s.A < r.Bottom;
+
+    /// <summary>Verlauf mit runden Ecken; an den Anschlüssen weiche S-Kurven statt Schrägen.</summary>
+    public static Geometry Geometry(Wire w, double rad = 12)
+    {
+        var g = new StreamGeometry();
+        using (var c = g.Open())
+        {
+            double x1 = w.P.X, y1 = w.P.Y, fx = x1 + Fan, ex = w.Q.X - Fan, ys = w.Ys, ye = w.Ye, x = w.X;
+            c.BeginFigure(w.P, false, false);
+            if (Math.Abs(ys - y1) > 0.5) c.BezierTo(new(x1 + 14, y1), new(fx - 10, ys), new(fx, ys), true, true);
+            else c.LineTo(new(fx, ys), true, true);
+            double dy = ye - ys;
+            if (Math.Abs(dy) < 1) c.LineTo(new(ex, ys), true, true);
+            else
+            {
+                double s = Math.Sign(dy), r = Math.Min(rad, Math.Abs(dy) / 2);
+                c.LineTo(new(x - r, ys), true, true);
+                c.QuadraticBezierTo(new(x, ys), new(x, ys + s * r), true, true);
+                c.LineTo(new(x, ye - s * r), true, true);
+                c.QuadraticBezierTo(new(x, ye), new(x + r, ye), true, true);
+                c.LineTo(new(ex, ye), true, true);
+            }
+            if (Math.Abs(ye - w.Q.Y) > 0.5) c.BezierTo(new(ex + 10, ye), new(w.Q.X - 14, w.Q.Y), w.Q, true, true);
+            else c.LineTo(w.Q, true, true);
+        }
+        g.Freeze();
+        return g;
+    }
+}

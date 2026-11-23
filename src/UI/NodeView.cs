@@ -58,7 +58,7 @@ public static class R
 /// <summary>Ein Kasten auf dem Brett (Gerät, Programm oder Virtual Input).</summary>
 public sealed class NodeView : UserControl
 {
-    public const double DevW = 236, DevH = 56, BusW = 212, BusH = 92;
+    public const double DevW = 236, DevH = 56, BusW = 236, BusH = 112;
 
     public Node Node { get; }
     public bool Connected { get; private set; }
@@ -67,6 +67,7 @@ public sealed class NodeView : UserControl
     readonly TextBlock _title, _sub, _gain, _muteIcon;
     readonly Rectangle _meter;
     readonly Grid _iconHost;
+    readonly WrapPanel _mix;
     double _meterMax;
     float _shown;
 
@@ -84,6 +85,8 @@ public sealed class NodeView : UserControl
         _iconHost = new Grid { Width = 24, Height = 24, Margin = new Thickness(0, 0, 10, 0) };
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(_title); texts.Children.Add(_sub);
+        _mix = new WrapPanel { Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
+        texts.Children.Add(_mix);
         var row = new DockPanel { Margin = new Thickness(14, 0, 14, 3), LastChildFill = true };
         DockPanel.SetDock(_iconHost, Dock.Left); DockPanel.SetDock(_muteIcon, Dock.Right); DockPanel.SetDock(_gain, Dock.Right);
         row.Children.Add(_iconHost); row.Children.Add(_muteIcon); row.Children.Add(_gain); row.Children.Add(texts);
@@ -144,8 +147,25 @@ public sealed class NodeView : UserControl
     public static string Kind(NodeKind k) => k switch
     { NodeKind.Mic => "Mikrofon", NodeKind.Loop => "Mitschnitt eines Geräts", NodeKind.App => "Programm", NodeKind.Bus => "Virtual Input", NodeKind.Out => "Ausgabegerät", _ => "Programm mit Mikrofon" };
 
+    /// <summary>Anzeigename: eigene Bezeichnung, sonst Gerätename ohne Adapter in Klammern.</summary>
+    public static string Title(Node n) => n.IsDevice && n.Alias.Length == 0 ? Short(n.Name) : n.Label;
     static string Short(string n) { int i = n.IndexOf(" ("); return i > 0 ? n[..i] : n; }
     static string Adapter(string n) { int i = n.IndexOf('('); return i > 0 ? n[(i + 1)..].TrimEnd(')') : ""; }
+
+    /// <summary>Virtual Input: was drin ist, mit der Farbe der Leitung (hohl = stumm).</summary>
+    public void SetMix(IEnumerable<(string Name, Brush Color, bool Mute)> parts)
+    {
+        _mix.Children.Clear();
+        foreach (var (name, col, mute) in parts)
+        {
+            var dot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 1, 5, 0), Stroke = col, StrokeThickness = 2, Fill = mute ? Brushes.Transparent : col };
+            if (mute) dot.StrokeDashArray = [0.6, 1.2];
+            var it = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 2) };
+            it.Children.Add(dot); it.Children.Add(R.Text(mute ? name + " (stumm)" : name, 11.5, mute ? "Muted" : "Text"));
+            _mix.Children.Add(it);
+        }
+        _mix.Visibility = _mix.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     public void Select(bool s) { _dash.Visibility = s ? Visibility.Visible : Visibility.Collapsed; }
     public void Highlight(bool ok, bool bad) { _box.BorderBrush = ok ? R.B("Select") : bad ? R.B("Danger") : _box.BorderBrush; }

@@ -25,6 +25,16 @@ public static class UiTest
         Dispatcher.PushFrame(f);
     }
 
+    static IEnumerable<DependencyObject> Descendants(DependencyObject d)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++)
+        {
+            var c = VisualTreeHelper.GetChild(d, i);
+            yield return c;
+            foreach (var x in Descendants(c)) yield return x;
+        }
+    }
+
     static void Shot(MainWindow w, string name)
     {
         Pump();
@@ -80,6 +90,34 @@ public static class UiTest
             return true;
         }
         Check("Prüfpunkte liegen auf den Leitungen", w.Graph.Edges.All(e => b.PathPoint(e.Id, 0.5).X > 250));
+        Check("Geräte ohne Leitung eingeklappt", b.FoldIn && b.FoldOut && b.View(w.Graph.Nodes.First(n => n.Kind == NodeKind.Out && n.Name.StartsWith("CABLE Input")).Id) == null);
+
+        // Raster: keine zwei Leitungen auf demselben Stück (außer direkt am gemeinsamen Anschluss)
+        bool Apart(out string why)
+        {
+            why = "";
+            var pen = new Pen(Brushes.Black, 3);
+            var es = w.Graph.Edges.Where(e => b.Views.ContainsKey(e.From) && b.Views.ContainsKey(e.To)).ToList();
+            foreach (var a in es)
+            {
+                Point s = b.PathPoint(a.Id, 0), z = b.PathPoint(a.Id, 1);
+                // Kreuzen ist erlaubt (trifft nur 1–2 Proben), gemeinsames Stück nicht (viele Proben hintereinander)
+                foreach (var o in es.Where(o => o != a))
+                {
+                    int run = 0;
+                    for (double t = 0.004; t < 1; t += 0.004)
+                    {
+                        var p = b.PathPoint(a.Id, t);
+                        bool on = (p - s).Length > 30 && (p - z).Length > 30 && b.PathOf(o.Id).StrokeContains(pen, p);
+                        run = on ? run + 1 : 0;
+                        if (run >= 6) { why = $"{w.Graph.Find(a.From)!.Label}→{w.Graph.Find(a.To)!.Label} / {w.Graph.Find(o.From)!.Label}→{w.Graph.Find(o.To)!.Label} bei {p.X:0},{p.Y:0}"; return false; }
+                    }
+                }
+            }
+            return true;
+        }
+        Check("Leitungen teilen sich kein Stück", Apart(out var whyA), whyA);
+        Lines.Add($"INFO  Kreuzungen: {b.Crossings}");
         foreach (var (sw, sh) in new[] { (960, 560), (1220, 900), (1920, 1080) })
         {
             w.Width = sw; w.Height = sh; Pump(120);
@@ -115,7 +153,12 @@ public static class UiTest
         b.DropOn(b.View(By(NodeKind.Mic, "Mic").Id)!, true, b.View(By(NodeKind.Target, "Discord").Id)); Pump();
         Check("Mic → Discord direkt abgelehnt", w.Graph.Edges.Count == before);
         var cable = w.Graph.Nodes.First(n => n.Kind == NodeKind.Out && n.Name.StartsWith("CABLE Input"));
+        b.SetFold(false, false); Pump();
+        string whyF = "";
+        Check("aufgeklappt: Geräte ohne Leitung sichtbar", b.View(cable.Id) != null && Clean(out whyF), whyF);
         Check("Kabel hinter Virtual Input gesperrt", b.View(cable.Id)!.Locked && w.Graph.Why(By(NodeKind.Mic, "Mic"), cable) != null);
+        Shot(w, "04b-aufgeklappt");
+        b.SetFold(true, true); Pump();
 
         b.SelectNode(w.Graph.Nodes.First(n => n.Kind == NodeKind.Bus).Id); Shot(w, "05-virtual-input");
         b.SelectNode(By(NodeKind.Mic, "Mic").Id); Shot(w, "06-mic");
@@ -138,6 +181,26 @@ public static class UiTest
         Check("drei Virtual Inputs überdecken nichts", Clean(out var why3), why3);
         Shot(w, "08-drei-virtual-inputs");
         w.Undo();
+
+        // Tabelle als zweite Ansicht
+        w.SetView("table"); Pump(150);
+        Check("Tabelle sichtbar, Brett aus", w.Table.IsVisible && !b.IsVisible);
+        var cells = Descendants(w.Table).OfType<System.Windows.Controls.Button>().Count(x => System.Windows.Automation.AutomationProperties.GetName(x).Contains(" nach "));
+        int nr = TableView.RowsOf(w.Graph).Count(), nc = w.Table.ColsOf(w.Graph).Count();
+        Check("ein Feld je Verbindung", cells == nr * nc, $"{cells} Felder, {nr}×{nc}");
+        Shot(w, "10-tabelle");
+        var mic = By(NodeKind.Mic, "Mic"); var hs = By(NodeKind.Out, "Headset");
+        int n0 = w.Graph.Edges.Count;
+        w.CycleEdge(mic, hs); Pump();
+        bool on1 = w.Graph.Edges.Count == n0 + 1 && !Wire(mic, hs).Mute;
+        w.CycleEdge(mic, hs); Pump();
+        bool mute1 = Wire(mic, hs).Mute;
+        w.CycleEdge(mic, hs); Pump();
+        Check("Feld: an → stumm → aus", on1 && mute1 && w.Graph.Edges.Count == n0);
+        var lockBtn = Descendants(w.Table).OfType<System.Windows.Controls.Button>().FirstOrDefault(x => System.Windows.Automation.AutomationProperties.GetName(x) == "Mic nach Discord: geht nicht");
+        Check("Mic → Discord in der Tabelle gesperrt", lockBtn is { IsEnabled: false });
+        w.SetView("board"); Pump(150);
+        Check("zurück zum Brett", b.IsVisible && !w.Table.IsVisible);
 
         // Betrieb: nur Testtöne auf das virtuelle Kabel; echte Geräte werden nicht geöffnet
         bool busy = Apps.Sessions().Any(s => s.State == 1 && mx.CurrentDevices.Any(d => d.Id == s.DeviceId && Devices.IsVirtualCable(d)));

@@ -23,6 +23,8 @@ public sealed class Node
     public bool Hidden { get; set; }
     /// <summary>Bus: Wiedergabe-Seite des virtuellen Kabels, über das er als Mikrofon erscheint.</summary>
     public string? Cable { get; set; }
+    /// <summary>Feste Leitungsfarbe einer Quelle (Platz in der Farbpalette), einmal vergeben.</summary>
+    public int? Color { get; set; }
 
     [JsonIgnore] public bool IsInput => Kind is NodeKind.Mic or NodeKind.Loop or NodeKind.App;
     [JsonIgnore] public bool IsOutput => Kind is NodeKind.Out or NodeKind.Target;
@@ -160,6 +162,8 @@ public sealed class Settings
     public bool Maximized { get; set; }
     /// <summary>War beim letzten Mal an → beim Start wieder einschalten.</summary>
     public bool On { get; set; }
+    /// <summary>"board" oder "table".</summary>
+    public string View { get; set; } = "board";
 }
 
 public static class Store
