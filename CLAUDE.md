@@ -1,7 +1,7 @@
 # CLAUDE.md – SoundMerge
 
 Audio-Steckbrett für Windows (C# / .NET 9 / WPF, keine Fremdpakete, kein NuGet). Links Input, Mitte Merge, rechts Output –
-aufgebaut nach Undertakers Papierskizze vom 23.11.2026. Stand 0.1.0 (erste Fassung).
+aufgebaut nach Undertakers Papierskizze vom 23.11.2026. Stand 0.2.0 (Übersicht: Raster-Leitungen, Farben, Tabelle).
 Repo: github.com/Undertaker787/SoundMerge (privat). Commits: eine Sache je Commit, Präfix nach Bereich
 (`app:`, `audio:`, `ui:`, `tools:`, `repo:`), Autor = GitHub-noreply-Adresse (nur lokal im Repo gesetzt).
 
@@ -11,6 +11,7 @@ dotnet build -c Release                                                  # bauen
 dotnet publish -c Release -o app                                         # fertige Fassung (Verknüpfung zeigt auf app\SoundMerge.exe)
 .\bin\Release\net9.0-windows\SoundMerge.exe --selftest                   # Ton + Oberfläche, Exitcode = Zahl der Fehler
 .\bin\Release\net9.0-windows\SoundMerge.exe --glitch 20                  # Kabel allein gegen Mischer (data\selftest\glitch.txt)
+.\bin\Release\net9.0-windows\SoundMerge.exe --sessions                   # wer spielt auf welchem Gerät (data\selftest\sessions.txt)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\make_shortcut.ps1
 python -I tools\make_icon.py
 ```
@@ -23,7 +24,14 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
   Taktausgleich · `Apps.cs` Prozesse/Sitzungen + `AppRouting` (Windows-Zuordnung Programm → Gerät) · `Mixer.cs` Graph → Ströme,
   eigener MTA-Thread; `RoutingGuard` merkt sich alte Zuordnungen (`data\routing.json`) und stellt sie zurück.
 - `src/Model.cs` Graph, Regeln (`Graph.Why`: Rückkopplung, Echo, belegtes Kabel), Profile (`data\profiles\*.json`).
-- `src/UI/` `Board.cs` Brett + Leitungen · `NodeView.cs` Kasten · `MainWindow.cs` Rest · `Theme.xaml` Farbrollen.
+- `src/UI/` `Board.cs` Brett · `Router.cs` Leitungsführung · `NodeView.cs` Kasten · `TableView.cs` Tabelle (zweite Ansicht,
+  `Settings.View`) · `MainWindow.cs` Rest · `Theme.xaml` Farbrollen (+ `Src0..7` Leitungsfarben).
+- **Leitungen (Router):** waagerecht → senkrecht auf einer Rasterlinie (alle 40 px) → waagerecht. Teilen sich Leitungen eine
+  Linie, liegen sie in Spuren daneben (0/−8/+8 px), sonst nächste Linie; Wahl nach wenigsten Kreuzungen, Überlappen und
+  Durch-Kästen verboten, senkrecht nie in der Merge-Spalte. Am Anschluss fächern sie per S-Kurve auf (sortiert nach
+  Ziel-Höhe → keine Kreuzung am Anschluss). Entwürfe: Design-Canvas „SoundMerge – Übersicht“ (Artifact, B+ = gebaut).
+- Farbe = Quelle, fest in `Node.Color` (einmal vergeben, bleibt beim Umbauen). Virtual Inputs = Akzent. Im Betrieb zeigt die
+  Deckkraft den Pegel. Geräte ohne Leitung sind je Spalte eingeklappt („3 Geräte ohne Leitung“; beim Ziehen klappt es auf).
 - Alles intern 48 kHz Float Stereo; Windows wandelt (AUTOCONVERTPCM). Virtual Inputs sind rein rechnerisch: je (Quelle, Ziel)
   eine Leitung, Verstärkung = Summe über alle Wege.
 
@@ -44,6 +52,12 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
 7. VB-CABLE liefert unter Spiellast (Fortnite) gelegentlich ~10 ms Stille – auch ohne Mischer (`--glitch`). Der Test zählt
    das getrennt als HINWEIS.
 8. Große Bash-Heredocs scheitern hier („unexpected EOF“) → Dateien mit dem Schreibwerkzeug anlegen.
+9. Zwei Leitungen auf derselben Rasterlinie direkt hintereinander (eine endet nach oben, die nächste beginnt nach unten)
+   sehen aus wie eine durchgehende → Router verlangt 20 px Abstand auf derselben Linie.
+10. Überlappungs-Test: `StrokeContains` trifft auch Kreuzungen → erst ab mehreren Treffern hintereinander zählt es.
+11. Discord hat mehrere Tonwege: Gespräch (Renderer-Prozess) aufs in Discord gewählte Gerät, Klingeln/Hinweise
+    (Audio-Dienst-Prozess) auf Windows-Standard. Die Umleitung je Programm erfasst nur „Standard“ → Hinweis am Kasten.
+12. Läuft SoundMerge selbst (aus `app\`), sind Kabel-Tests übersprungen und `app\` ist gesperrt (Veröffentlichen erst nach Beenden).
 
 ## Startaufbau
 Skizze + Undertakers Ergänzung: Spotify, DJ Pro (`djayapp.exe`, Store), Opera (Leitung ins Virtual Input anfangs stumm) · Discord, Fortnite.
@@ -55,4 +69,7 @@ AudioRelay-Paar ist kein Kabel (gemessen mit `--pairs`).
   Alle Java-Programme heißen so – noch nicht unterscheidbar.
 - Mit echtem Spotify/Discord/Spiel ausprobieren (bisher nur Hilfsprozesse).
 - Tray-Symbol, Stumm-Taste als globaler Hotkey, Ducking (Musik leiser beim Sprechen), Rauschunterdrückung.
+- **Cyberpunk-Stil** (Undertakers Wunsch, wenn das Technische fertig ist): eckige 45°-Leitungen wie Leiterbahnen auf einer
+  Platine, Neon-Farben. Router hat dafür schon die Form (Ecken nur in `Router.Geometry` tauschen).
+- Discord: Klingeln und Gespräch getrennt als zwei Quellen (über die Prozesse, siehe Falle 11) – nur falls gewünscht.
 - Browser: Process Loopback nimmt alle Tabs zusammen; Discord alle Freunde zusammen (nicht einzeln trennbar).

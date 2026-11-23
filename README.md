@@ -8,6 +8,8 @@ Audio-Steckbrett für Windows: Mikro, Programme (Spotify, Browser, djay Pro …)
 - Ton einzelner Programme abgreifen (Process Loopback), Mikro und Gerätemitschnitt dazumischen
 - Programme direkt auf ein anderes Gerät umleiten; beim Stoppen wird alles zurückgestellt
 - Virtual Input = vorhandenes virtuelles Kabel (z. B. VB-CABLE), erscheint in Discord/Spielen als Mikrofon
+- Übersichtlich: Farbe je Quelle, Leitungen auf einem unsichtbaren Raster (nie übereinander), Geräte ohne Leitung eingeklappt
+- Zweite Ansicht als Tabelle: jede mögliche Verbindung ein Feld, rechts „was am Ende ankommt“
 - Stumm, Pegel und Lautstärke je Leitung, Profile, Rückgängig/Wiederholen
 - Regeln gegen Rückkopplung und Echo
 
