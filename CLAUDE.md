@@ -30,6 +30,10 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
   Linie, liegen sie in Spuren daneben (0/−8/+8 px), sonst nächste Linie; Wahl nach wenigsten Kreuzungen, Überlappen und
   Durch-Kästen verboten, senkrecht nie in der Merge-Spalte. Am Anschluss fächern sie per S-Kurve auf (sortiert nach
   Ziel-Höhe → keine Kreuzung am Anschluss). Entwürfe: Design-Canvas „SoundMerge – Übersicht“ (Artifact, B+ = gebaut).
+- Bedienung (Undertakers Wünsche 23.11.): Leitung kurz hinter einem Anschluss packen (< 70 px, Griffe bei Auswahl/Hover) →
+  umstecken, ins Leere = bleibt. Stumm = grau gepunktet, „stumm“-Schild nur bei Hover/Auswahl; Auswahl = heller, breiter,
+  Schein (kein gestrichelter Rahmen). Leiste unten ohne „Programm …“/„Verbinden …“ (Doppelklick/Ziehen/Rechtsklick);
+  „Entfernen“ rot und nur durch Halten (`HoldButton`, 1,5 s).
 - Farbe = Quelle, fest in `Node.Color` (einmal vergeben, bleibt beim Umbauen). Virtual Inputs = Akzent. Im Betrieb zeigt die
   Deckkraft den Pegel. Geräte ohne Leitung sind je Spalte eingeklappt („3 Geräte ohne Leitung“; beim Ziehen klappt es auf).
 - Alles intern 48 kHz Float Stereo; Windows wandelt (AUTOCONVERTPCM). Virtual Inputs sind rein rechnerisch: je (Quelle, Ziel)
@@ -58,6 +62,10 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
 11. Discord hat mehrere Tonwege: Gespräch (Renderer-Prozess) aufs in Discord gewählte Gerät, Klingeln/Hinweise
     (Audio-Dienst-Prozess) auf Windows-Standard. Die Umleitung je Programm erfasst nur „Standard“ → Hinweis am Kasten.
 12. Läuft SoundMerge selbst (aus `app\`), sind Kabel-Tests übersprungen und `app\` ist gesperrt (Veröffentlichen erst nach Beenden).
+13. „Minenfeld“ beim Ziehen: Ecken-Rundung mit Teilstück der Länge 0 (Maus auf Höhe des Anschlusses) → `Normalize()` gibt
+    NaN, die gestrichelte Linie zerfällt in verstreute Punkte. Ziehen-Linie ist jetzt eine Bézier-Kurve ohne Striche.
+14. Eigene Unterklasse von `Button` (HoldButton) bekommt den impliziten Button-Stil nicht → `SetResourceReference(StyleProperty, typeof(Button))`.
+15. `Slider.IsMoveToPointEnabled` springt nur – zum Weiterziehen danach dem Thumb ein MouseLeftButtonDown schicken.
 
 ## Startaufbau
 Skizze + Undertakers Ergänzung: Spotify, DJ Pro (`djayapp.exe`, Store), Opera (Leitung ins Virtual Input anfangs stumm) · Discord, Fortnite.
