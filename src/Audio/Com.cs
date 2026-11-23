@@ -77,6 +77,27 @@ public interface IAudioClient
     [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
 }
 
+/// <summary>Nur für SetClientProperties (Stream-Kategorie, z. B. „Kommunikation“ wie ein Sprachchat).</summary>
+[ComImport, Guid("726778CD-F60A-4EDA-82DE-E47610CD78AA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IAudioClient2
+{
+    [PreserveSig] int Initialize(int mode, uint flags, long bufDur, long period, IntPtr fmt, IntPtr session);
+    [PreserveSig] int GetBufferSize(out uint frames);
+    [PreserveSig] int GetStreamLatency(out long lat);
+    [PreserveSig] int GetCurrentPadding(out uint frames);
+    [PreserveSig] int IsFormatSupported(int mode, IntPtr fmt, out IntPtr closest);
+    [PreserveSig] int GetMixFormat(out IntPtr fmt);
+    [PreserveSig] int GetDevicePeriod(out long def, out long min);
+    [PreserveSig] int Start();
+    [PreserveSig] int Stop();
+    [PreserveSig] int Reset();
+    [PreserveSig] int SetEventHandle(IntPtr h);
+    [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    [PreserveSig] int IsOffloadCapable(int category, out int capable);
+    [PreserveSig] int SetClientProperties(IntPtr props);
+    [PreserveSig] int GetBufferSizeLimits(IntPtr fmt, int eventDriven, out long min, out long max);
+}
+
 [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IAudioCaptureClient
 {

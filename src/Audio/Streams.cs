@@ -112,10 +112,21 @@ public sealed class Source : AudioStream
 
     public void SetLinks(Link[] links) => _links = links;
 
+    /// <summary>Nur Diagnose: Stream-Kategorie (3 = Kommunikation) – so öffnen Sprachchats ihr Mikro, und Windows
+    /// schaltet dann seine Sprachverarbeitung (Echo-/Rauschunterdrückung) dazu.</summary>
+    public int Category;
+
+    static unsafe void SetCategory(IAudioClient c, int category)
+    {
+        var props = stackalloc uint[4] { 16, 0, (uint)category, 0 };   // cbSize, bIsOffload, eCategory, Options (nicht RAW)
+        Native.Check(((IAudioClient2)c).SetClientProperties((IntPtr)props), "Kategorie");
+    }
+
     protected override void Run()
     {
         if (_kind == SourceKind.Tone) { RunTone(); return; }
         var client = _kind == SourceKind.App ? ProcessLoopback.Activate(_pid) : Activate(_deviceId);
+        if (Category != 0 && _kind == SourceKind.Mic) SetCategory(client, Category);
         uint flags = Native.EVENT | Native.AUTOCONVERT | Native.SRC_QUALITY;
         if (_kind != SourceKind.Mic) flags |= Native.LOOPBACK;
         Init(client, flags, 400_000, "Aufnahme");

@@ -12,6 +12,9 @@ dotnet publish -c Release -o app                                         # ferti
 .\bin\Release\net9.0-windows\SoundMerge.exe --selftest                   # Ton + Oberfläche, Exitcode = Zahl der Fehler
 .\bin\Release\net9.0-windows\SoundMerge.exe --glitch 20                  # Kabel allein gegen Mischer (data\selftest\glitch.txt)
 .\bin\Release\net9.0-windows\SoundMerge.exe --sessions                   # wer spielt auf welchem Gerät (data\selftest\sessions.txt)
+.\bin\Release\net9.0-windows\SoundMerge.exe --contains spotify.exe "CABLE Output"   # steckt der Programmton im Gerät? (contains.txt)
+.\bin\Release\net9.0-windows\SoundMerge.exe --level "CABLE Output"       # Pegel je Sekunde (level.txt)
+.\bin\Release\net9.0-windows\SoundMerge.exe --record "CABLE Output" 8    # 8 s als WAV (aufnahme.wav) – was z. B. Fortnite hört
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\make_shortcut.ps1
 python -I tools\make_icon.py
 ```
@@ -93,7 +96,12 @@ AudioRelay-Paar ist kein Kabel (gemessen mit `--pairs`).
 ## Offen
 - Minecraft mit Sprach-Mod: als Output-Programm `javaw.exe` („Minecraft Java“ in der Auswahl) oder im Mod „CABLE Output“ wählen.
   Alle Java-Programme heißen so – noch nicht unterscheidbar.
-- Mit echtem Spotify/Discord/Spiel ausprobieren (bisher nur Hilfsprozesse).
+- Mit echtem Spotify/Discord/Spiel ausprobieren (bisher nur Hilfsprozesse). 23.11.: Fortnite nimmt „CABLE Output“, Spotify
+  steckt nachweislich im Kabel (`--contains` 0,62) – bei Undertakers Mitspielern kam trotzdem nur die Stimme an. Vermutung:
+  Fortnites Sprachchat (Sprachaktivierung/Rauschfilter/Push-to-Talk) filtert Musik heraus – noch nicht bestätigt.
+  `--contains` öffnet das Gerät jetzt zusätzlich „wie ein Sprachchat“ (Kategorie Kommunikation): 0,93 wie normal →
+  Windows selbst filtert nichts. Zweite Vermutung: Echo-Unterdrückung, weil Spotify zugleich auf „Lautsprecher“
+  (Standardgerät, dort spielt auch Fortnite) läuft. Test für Undertaker: Spotify→Lautsprecher stumm, nur →Virtual Input.
 - Tray-Symbol, Stumm-Taste als globaler Hotkey, Ducking (Musik leiser beim Sprechen), Rauschunterdrückung.
 - Discord: Klingeln und Gespräch getrennt als zwei Quellen (über die Prozesse, siehe Falle 11) – nur falls gewünscht.
 - Browser: Process Loopback nimmt alle Tabs zusammen; Discord alle Freunde zusammen (nicht einzeln trennbar).
