@@ -276,13 +276,18 @@ public sealed class Mixer : IDisposable
             if (pids.Count == 0) { st[n.Id] = new(NodeState.Waiting, "läuft gerade nicht"); continue; }
             if (!result.GetValueOrDefault((n.Key, flow))) { st[n.Id] = new(NodeState.Warn, "Windows-Umleitung fehlgeschlagen"); continue; }
             var act = sess.Where(s => s.Flow == flow && s.State == 1 && pids.Contains(s.Pid)).ToList();
-            if (act.Count > 0 && act.All(s => s.DeviceId != dev))
+            // Programme mit mehreren Tonwegen (Discord: Klingeln folgt Windows, Gespräch dem in Discord gewählten Gerät):
+            // die Umleitung erfasst nur, was auf „Standard“ steht – fest eingestellte Wege melden
+            var off = act.FirstOrDefault(s => s.DeviceId != dev);
+            if (off != null)
             {
-                string cur = _devs.FirstOrDefault(d => d.Id == act[0].DeviceId)?.Description ?? "einem anderen Gerät";
+                string cur = _devs.FirstOrDefault(d => d.Id == off.DeviceId)?.Description ?? "einem anderen Gerät";
                 string target = _devs.FirstOrDefault(d => d.Id == dev)?.Description ?? "";
+                bool part = act.Any(s => s.DeviceId == dev);
                 st[n.Id] = new(NodeState.Warn, n.Kind == NodeKind.Target
                     ? $"nimmt noch „{cur}“ – dort Eingabegerät auf Standard oder „{target}“ stellen"
-                    : $"spielt noch auf „{cur}“ – dort Ausgabegerät auf Standard stellen");
+                    : part ? $"spielt teils noch auf „{cur}“ (im Programm fest eingestellt) – dort Ausgabegerät auf Standard stellen"
+                           : $"spielt noch auf „{cur}“ – dort Ausgabegerät auf Standard stellen");
             }
             else if (n.Kind == NodeKind.Target) st[n.Id] = new(NodeState.Ok, act.Count > 0 ? "hört zu" : "bereit");
         }
