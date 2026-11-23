@@ -23,11 +23,15 @@ public sealed class Board : Canvas
     string? _selNode, _selEdge, _hoverEdge;
     NodeView? _from, _press;
     Point _pressAt, _dragPos;
-    Geometry? _outlineOf, _outline;
     bool _fromRight;
+    /// <summary>Leitung, die gerade umgesteckt wird; _pressEnd = am Ende (Ziel) gepackt.</summary>
+    Edge? _rewire, _pressEdge;
+    bool _pressEnd;
 
     public event Action? SelectionChanged;
     public event Action<Node, Node>? ConnectRequested;
+    /// <summary>Leitung umgesteckt: (Leitung, neues Von, neues Nach).</summary>
+    public event Action<Edge, Node, Node>? RewireRequested;
     public event Action<string>? Message;
     public event Action<Node>? Activated;
     public event Action<Node, NodeView>? NodeMenu;
@@ -255,26 +259,6 @@ public sealed class Board : Canvas
     /// <summary>Kreuzungen insgesamt (für den Selbsttest).</summary>
     public int Crossings => _paths.Sum(p => p.W.Crossings);
 
-    static Geometry Round(List<Point> pts, double rad = 16)
-    {
-        var g = new StreamGeometry();
-        using (var c = g.Open())
-        {
-            c.BeginFigure(pts[0], false, false);
-            for (int i = 1; i < pts.Count; i++)
-            {
-                if (i + 1 == pts.Count) { c.LineTo(pts[i], true, true); break; }
-                Vector v1 = pts[i - 1] - pts[i], v2 = pts[i + 1] - pts[i];
-                double r = Math.Min(rad, Math.Min(v1.Length, v2.Length) / 2);
-                v1.Normalize(); v2.Normalize();
-                c.LineTo(pts[i] + v1 * r, true, true);
-                c.QuadraticBezierTo(pts[i], pts[i] + v2 * r, true, true);
-            }
-        }
-        g.Freeze();
-        return g;
-    }
-
     // ---------- Zeichnen ----------
 
     public void Repaint()
@@ -291,31 +275,29 @@ public sealed class Board : Canvas
                 var c = new Point(p.X + 17 * s, p.Y);
                 dc.DrawLine(pen, new(c.X - 4, c.Y - 4), new(c.X + 4, c.Y + 4)); dc.DrawLine(pen, new(c.X - 4, c.Y + 4), new(c.X + 4, c.Y - 4));
             }
-        var pills = new List<(Point P, Brush C)>();
-        foreach (var (e, wi, geo) in _paths.OrderBy(p => p.E.Id == _selEdge || p.E.Id == _hoverEdge ? 1 : 0))
+        var pills = new List<(Point P, Color C)>();
+        var handles = new List<(Point P, Color C)>();
+        Color gray = ((SolidColorBrush)R.B("LineStrong")).Color;
+        foreach (var (e, wi, geo) in _paths.OrderBy(p => p.E.Id == _selEdge ? 2 : p.E.Id == _hoverEdge ? 1 : 0))
         {
             bool sel = e.Id == _selEdge, hov = e.Id == _hoverEdge;
             bool mute = e.Mute || Graph.Find(e.From)?.Mute == true || Graph.Find(e.To)?.Mute == true;
-            // Farbe = Quelle; im Betrieb zeigt die Deckkraft den Pegel
-            double alpha = mute ? 0.75 : 1;
-            if (Running && !mute && _views.TryGetValue(e.From, out var v)) alpha = 0.35 + 0.65 * Math.Clamp((20 * Math.Log10(Math.Max(v.Level, 1e-4)) + 55) / 45, 0, 1);
-            if (hov || sel) alpha = 1;
-            var col = ColorOf(e.From);
-            var pen = new Pen(new SolidColorBrush(((SolidColorBrush)col).Color) { Opacity = alpha }, hov || sel ? 3.8 : 2.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
-            if (mute) { pen.Thickness = hov || sel ? 3.2 : 2.4; pen.DashStyle = new DashStyle([0.5, 2.6], 0); }
-            if (e.Mute) pills.Add((wi.X - (wi.P.X + Router.Fan) > 80 ? new Point((wi.P.X + Router.Fan + wi.X) / 2, wi.Ys) : PointOn(geo, 0.5), col));
-            if (sel)
-            {
-                if (!ReferenceEquals(_outlineOf, geo))   // teuer, daher nur einmal je Verlauf
-                {
-                    _outlineOf = geo;
-                    _outline = geo.GetWidenedPathGeometry(new Pen(Brushes.White, 15) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Flat, EndLineCap = PenLineCap.Flat }).GetOutlinedPathGeometry();
-                    _outline.Freeze();
-                }
-                dc.DrawGeometry(null, new Pen(R.B("Select"), 2) { DashStyle = new DashStyle([3, 2.5], 0) }, _outline);
-            }
+            var col = ((SolidColorBrush)ColorOf(e.From)).Color;
+            // stumm = grau gepunktet; ausgewählt = heller, breiter, mit Schein (kein gestrichelter Rahmen mehr)
+            if (mute) col = gray;
+            if (sel) col = Lighten(col, 0.3); else if (hov) col = Lighten(col, 0.15);
+            double alpha = 1;
+            if (Running && !mute && !sel && !hov && _views.TryGetValue(e.From, out var v)) alpha = 0.35 + 0.65 * Math.Clamp((20 * Math.Log10(Math.Max(v.Level, 1e-4)) + 55) / 45, 0, 1);
+            if (e.Id == _rewire?.Id) alpha = 0.2;
+            if (sel) dc.DrawGeometry(null, new Pen(new SolidColorBrush(col) { Opacity = 0.18 }, 11) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, geo);
+            var pen = new Pen(new SolidColorBrush(col) { Opacity = alpha }, sel ? 4 : hov ? 3.4 : 2.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+            if (mute) { pen.Thickness -= 0.3; pen.DashStyle = new DashStyle([0.5, 2.4], 0); pen.DashCap = PenLineCap.Round; }
+            if (e.Mute && (sel || hov)) pills.Add((wi.X - (wi.P.X + Router.Fan) > 80 ? new Point((wi.P.X + Router.Fan + wi.X) / 2, wi.Ys) : PointOn(geo, 0.5), col));
+            if ((sel || hov) && e.Id != _rewire?.Id) { handles.Add((Grip(wi, true), col)); handles.Add((Grip(wi, false), col)); }
             dc.DrawGeometry(null, pen, geo);
         }
+        // Griffe zum Umstecken an Anfang und Ende der gewählten Leitung
+        foreach (var (p, c) in handles) dc.DrawEllipse(R.B("Bg"), new Pen(new SolidColorBrush(c), 2), p, 4.5, 4.5);
         // „stumm“ direkt auf der Leitung
         double dip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         foreach (var (p, c) in pills)
@@ -323,7 +305,7 @@ public sealed class Board : Canvas
             var ft = new FormattedText("stumm", System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                 new Typeface((FontFamily)Application.Current.FindResource("Font"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), 11, R.B("Muted"), dip);
             var r = new Rect(p.X - ft.Width / 2 - 8, p.Y - 9.5, ft.Width + 16, 19);
-            dc.DrawRoundedRectangle(R.B("Bg"), new Pen(c, 1), r, 9.5, 9.5);
+            dc.DrawRoundedRectangle(R.B("Bg"), new Pen(new SolidColorBrush(c), 1), r, 9.5, 9.5);
             dc.DrawText(ft, new Point(r.X + 8, r.Y + (19 - ft.Height) / 2));
         }
         // Anschlusspunkte; bei Quellen in deren Farbe
@@ -342,15 +324,31 @@ public sealed class Board : Canvas
     }
 
     static Point PointOn(Geometry g, double t) { PathGeometry.CreateFromGeometry(g).GetPointAtFractionLength(t, out var p, out _); return p; }
+    static Color Lighten(Color c, double t) => Color.FromRgb((byte)(c.R + (255 - c.R) * t), (byte)(c.G + (255 - c.G) * t), (byte)(c.B + (255 - c.B) * t));
+
+    /// <summary>Griff kurz hinter dem Anschluss (dort, wo die Leitung schon ihre eigene Spur hat).</summary>
+    static Point Grip(Wire w, bool start) => start ? new(w.P.X + Router.Fan + 8, w.Ys) : new(w.Q.X - Router.Fan - 8, w.Ye);
+
+    /// <summary>Linie beim Ziehen: weiche Kurve vom Anschluss zum Mauszeiger (keine Striche – die zerfielen zu Punkten).</summary>
+    public static Geometry DragGeometry(Point a, Point b)
+    {
+        double dx = Math.Max(40, Math.Abs(b.X - a.X) / 2);
+        var g = new StreamGeometry();
+        using (var c = g.Open()) { c.BeginFigure(a, false, false); c.BezierTo(new(a.X + dx, a.Y), new(b.X - dx, b.Y), b, true, true); }
+        g.Freeze();
+        return g;
+    }
 
     void PaintDrag()
     {
         using var dc = _drag.Open();
         if (_from == null) return;
         var p = _fromRight ? OutPort(_from) : InPort(_from);
-        double lx = (p.X + _dragPos.X) / 2;
-        var geo = Round([p, new(lx, p.Y), new(lx, _dragPos.Y), _dragPos]);
-        dc.DrawGeometry(null, new Pen(R.B("Select"), 3.5) { DashStyle = new DashStyle([2.5, 2], 0), StartLineCap = PenLineCap.Round }, geo);
+        var (a, b) = _fromRight ? (p, _dragPos) : (_dragPos, p);
+        var src = _rewire?.From ?? (_fromRight ? _from.Node.Id : null);
+        var col = src != null && _color.TryGetValue(src, out var c) ? c : R.B("Select");
+        dc.DrawGeometry(null, new Pen(col, 3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, DragGeometry(a, b));
+        dc.DrawEllipse(R.B("Bg"), new Pen(col, 2), _dragPos, 4.5, 4.5);
     }
 
     public void SetLevels(Dictionary<string, float> lv)
@@ -408,8 +406,21 @@ public sealed class Board : Canvas
         var port = PortAt(p);
         if (port != null) { _press = port; _pressAt = p; CaptureMouse(); e.Handled = true; return; }
         var hit = HitEdge(p);
+        // kurz hinter einem Anschluss gepackt: Leitung umstecken (wie im Canvas von Obsidian)
+        if (hit != null && GripSide(hit, p) is { } end) { _pressEdge = hit; _pressEnd = end; _pressAt = p; CaptureMouse(); e.Handled = true; return; }
         if (hit != null) SelectEdge(hit.Id); else SelectNode(null);
         e.Handled = true;
+    }
+
+    /// <summary>true = Ende (Ziel-Seite) gepackt, false = Anfang, null = Mitte der Leitung.</summary>
+    bool? GripSide(Edge e, Point p)
+    {
+        var w = _paths.FirstOrDefault(x => x.E.Id == e.Id).W;
+        if (w == null) return null;
+        double dq = (p - w.Q).Length, dp = (p - w.P).Length;
+        if (dq < 70 && dq <= dp) return true;
+        if (dp < 70) return false;
+        return null;
     }
 
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
@@ -432,6 +443,15 @@ public sealed class Board : Canvas
             _from = _press;
             _fromRight = _from.Node.IsInput || (_from.Node.Kind == NodeKind.Bus && _pressAt.X > GetLeft(_from) + _from.Width / 2);
         }
+        if (_pressEdge != null && _from == null && (p - _pressAt).Length > 6)
+        {
+            // umstecken: das andere Ende bleibt fest, gezogen wird das gepackte
+            _rewire = _pressEdge;
+            _fromRight = _pressEnd;
+            _from = _views.GetValueOrDefault(_pressEnd ? _rewire.From : _rewire.To);
+            if (_from == null) { _rewire = null; _pressEdge = null; }
+            else { SelectEdge(_rewire.Id); }
+        }
         if (_from != null)
         {
             _dragPos = p;
@@ -448,19 +468,46 @@ public sealed class Board : Canvas
             PaintDrag();
             return;
         }
-        var h = HitEdge(p)?.Id;
-        Cursor = h != null || PortAt(p) != null ? Cursors.Hand : null;
+        var hEdge = HitEdge(p); var h = hEdge?.Id;
+        Cursor = hEdge != null && GripSide(hEdge, p) != null ? Cursors.SizeAll : h != null || PortAt(p) != null ? Cursors.Hand : null;
         if (h != _hoverEdge) { _hoverEdge = h; Repaint(); }
     }
 
-    string? Why(NodeView a, NodeView b) => _fromRight ? Graph.Why(a.Node, b.Node) : Graph.Why(b.Node, a.Node);
+    string? Why(NodeView a, NodeView b)
+    {
+        var (x, y) = _fromRight ? (a.Node, b.Node) : (b.Node, a.Node);
+        return _rewire != null ? WhyWithout(_rewire, x, y) : Graph.Why(x, y);
+    }
+
+    /// <summary>Regeln prüfen, als gäbe es die umzusteckende Leitung nicht.</summary>
+    string? WhyWithout(Edge e, Node a, Node b)
+    {
+        if (a.Id == e.From && b.Id == e.To) return null;
+        int i = Graph.Edges.IndexOf(e);
+        if (i < 0) return Graph.Why(a, b);
+        Graph.Edges.RemoveAt(i);
+        try { return Graph.Why(a, b); } finally { Graph.Edges.Insert(i, e); }
+    }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
-        var press = _press; var from = _from;
+        var press = _press; var from = _from; var rew = _rewire; var pe = _pressEdge;
         EndDrag();
-        if (from != null) DropOn(from, _fromRight, NodeAt(e.GetPosition(this)));
+        if (rew != null && from != null) RewireOn(rew, _fromRight, NodeAt(e.GetPosition(this)));
+        else if (from != null) DropOn(from, _fromRight, NodeAt(e.GetPosition(this)));
+        else if (pe != null) SelectEdge(pe.Id);
         else if (press != null) SelectNode(press.Node.Id);
+    }
+
+    /// <summary>Umgesteckte Leitung loslassen. fromRight = das Ende (Ziel) wurde gezogen.</summary>
+    public void RewireOn(Edge e, bool fromRight, NodeView? to)
+    {
+        if (to == null) return;   // ins Leere: bleibt, wie sie war
+        var fixedNode = Graph.Find(fromRight ? e.From : e.To);
+        if (fixedNode == null || to.Node == fixedNode) return;
+        var (a, b) = fromRight ? (fixedNode, to.Node) : (to.Node, fixedNode);
+        if (a.Id == e.From && b.Id == e.To) return;
+        if (WhyWithout(e, a, b) is { } why) Message?.Invoke(why); else RewireRequested?.Invoke(e, a, b);
     }
 
     /// <summary>Leitung loslassen (auch vom Selbsttest benutzt).</summary>
@@ -473,14 +520,24 @@ public sealed class Board : Canvas
 
     void EndDrag()
     {
-        _press = null; _from = null;
+        bool rew = _rewire != null;
+        _press = null; _from = null; _rewire = null; _pressEdge = null;
         foreach (var v in _views.Values) v.Opacity = 1;
         Cursor = null;
         if (IsMouseCaptured) ReleaseMouseCapture();
         PaintDrag();
+        if (rew) Repaint();
     }
 
-    protected override void OnLostMouseCapture(MouseEventArgs e) { if (_press != null || _from != null) { _press = null; _from = null; foreach (var v in _views.Values) v.Opacity = 1; PaintDrag(); } }
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        if (_press == null && _from == null && _pressEdge == null) return;
+        bool rew = _rewire != null;
+        _press = null; _from = null; _rewire = null; _pressEdge = null;
+        foreach (var v in _views.Values) v.Opacity = 1;
+        PaintDrag();
+        if (rew) Repaint();
+    }
     protected override void OnMouseLeave(MouseEventArgs e) { if (_hoverEdge != null) { _hoverEdge = null; Repaint(); } }
 }
 

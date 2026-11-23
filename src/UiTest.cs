@@ -182,6 +182,40 @@ public static class UiTest
         Shot(w, "08-drei-virtual-inputs");
         w.Undo();
 
+        // Umstecken: Ende bzw. Anfang einer Leitung packen und woanders ablegen
+        var dj = Wire(By(NodeKind.App, "DJ Pro"), By(NodeKind.Out, "Headset"));
+        string djId = dj.Id; int cnt = w.Graph.Edges.Count;
+        b.RewireOn(dj, true, b.View(By(NodeKind.Out, "Soundbar").Id)); Pump();
+        var dj2 = w.Graph.Edges.FirstOrDefault(x => x.Id == djId);
+        Check("Ende umstecken", dj2 != null && dj2.To == By(NodeKind.Out, "Soundbar").Id && w.Graph.Edges.Count == cnt);
+        b.RewireOn(dj2!, false, b.View(By(NodeKind.Mic, "Mic").Id)); Pump();
+        dj2 = w.Graph.Edges.FirstOrDefault(x => x.Id == djId);
+        Check("Anfang umstecken", dj2 != null && dj2.From == By(NodeKind.Mic, "Mic").Id);
+        var sp = Wire(By(NodeKind.App, "Spotify"), By(NodeKind.Out, "Soundbar"));
+        b.RewireOn(sp, true, b.View(By(NodeKind.Out, "Headset").Id)); Pump();
+        Check("Umstecken auf vorhandene Leitung abgelehnt", sp.To == By(NodeKind.Out, "Soundbar").Id);
+        w.Undo(); w.Undo(); Pump();
+        Check("Umstecken rückgängig", Wire(By(NodeKind.App, "DJ Pro"), By(NodeKind.Out, "Headset")).Id == djId);
+        var dg = Board.DragGeometry(new Point(300, 200), new Point(300, 200)).Bounds;
+        var dg2 = Board.DragGeometry(new Point(300, 200), new Point(900, 200)).Bounds;
+        Check("Ziehen-Linie ohne ungültige Punkte", !double.IsNaN(dg.X) && !double.IsNaN(dg2.Width) && dg2.Width > 590);
+
+        // Leiste unten: nur Nötiges, Entfernen rot und nur durch Halten
+        b.SelectNode(By(NodeKind.App, "Spotify").Id); Pump();
+        var btns = Descendants(w.RootElement).OfType<System.Windows.Controls.Button>().Where(x => x.IsVisible).Select(x => x.Content as string ?? "").ToList();
+        Check("Programm-Leiste ohne doppelte Knöpfe", !btns.Contains("Programm …") && !btns.Contains("Verbinden …"), string.Join(", ", btns.Where(s => s.Length > 0)));
+        var hold = Descendants(w.RootElement).OfType<HoldButton>().FirstOrDefault(x => x.IsVisible);
+        Check("Entfernen ist ein Halte-Knopf", hold != null);
+        var slider = Descendants(w.RootElement).OfType<System.Windows.Controls.Slider>().FirstOrDefault(x => x.IsVisible);
+        Check("Regler springt beim Klick auf die Leiste", slider is { IsMoveToPointEnabled: true });
+        Shot(w, "04c-programm-leiste");
+        int ec = w.Graph.Edges.Count;
+        b.SelectEdge(Wire(By(NodeKind.App, "Spotify"), By(NodeKind.Out, "Soundbar")).Id); Pump();
+        Shot(w, "04d-leitung-gewaehlt");
+        Descendants(w.RootElement).OfType<HoldButton>().First(x => x.IsVisible).ConfirmNow(); Pump();
+        Check("Halten entfernt die Leitung", w.Graph.Edges.Count == ec - 1);
+        w.Undo(); Pump();
+
         // Tabelle als zweite Ansicht
         w.SetView("table"); Pump(150);
         Check("Tabelle sichtbar, Brett aus", w.Table.IsVisible && !b.IsVisible);

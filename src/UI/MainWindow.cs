@@ -130,9 +130,10 @@ public sealed class MainWindow : Window
         Board.SelectionChanged += BuildInspector;
         Board.Message += Toast;
         Board.ConnectRequested += Connect;
+        Board.RewireRequested += (e, a, b) => { e.From = a.Id; e.To = b.Id; Commit(); Board.SelectEdge(e.Id); };
         Board.Activated += n => { if (n.Kind is NodeKind.App or NodeKind.Target) PickApp(n.Kind, n); else Board.SelectNode(n.Id); };
         Board.NodeMenu += NodeMenu;
-        Board.EdgeMenu += e => { var m = new ContextMenu(); Item(m, e.Mute ? "Ton an" : "Stumm", () => { e.Mute = !e.Mute; Commit(); }); Item(m, "Leitung entfernen", () => RemoveEdge(e)); Open(m, Board); };
+        Board.EdgeMenu += e => { var m = new ContextMenu(); Item(m, e.Mute ? "Ton an" : "Stumm", () => { e.Mute = !e.Mute; Commit(); }); Item(m, "Leitung entfernen", () => RemoveEdge(e)); Red(m); Open(m, Board); };
         Board.WheelGain += (n, d) => { n.GainDb = Math.Clamp(n.GainDb + d, -60, 12); Commit(); };
         _mx.DevicesChanged += l => Dispatcher.BeginInvoke(() => { if (_g.SyncDevices(l)) Commit(undo: false); else Reload(); });
         _mx.StatusChanged += () => Dispatcher.BeginInvoke(ShowStatus);
@@ -359,8 +360,10 @@ public sealed class MainWindow : Window
     {
         var m = new ContextMenu();
         if (n.Kind is NodeKind.App or NodeKind.Target) Item(m, "Programm wählen …", () => PickApp(n.Kind, n));
+        if (!(n.Kind == NodeKind.Out && _g.Nodes.Any(b => b.Kind == NodeKind.Bus && b.Cable != null && _g.SameCable(b.Cable, n)))) Item(m, "Verbinden mit …", () => ConnectMenu(n, at));
         Item(m, n.Mute ? "Ton an" : "Stumm", () => { n.Mute = !n.Mute; Commit(); });
         Item(m, n.IsDevice ? "Ausblenden" : "Entfernen", () => RemoveNode(n));
+        if (!n.IsDevice) Red(m);
         Open(m, at);
     }
 
@@ -377,6 +380,7 @@ public sealed class MainWindow : Window
     }
 
     static void Item(ContextMenu m, string t, Action a, bool check = false) { var i = new MenuItem { Header = t.Replace("_", "__"), IsChecked = check }; i.Click += (_, _) => a(); m.Items.Add(i); }
+    static void Red(ContextMenu m) { if (m.Items[^1] is MenuItem i) i.Foreground = R.B("Danger"); }
     static void Open(ContextMenu m, UIElement at) { m.PlacementTarget = at; m.IsOpen = true; }
 
     // ---------- Profile ----------
@@ -427,10 +431,9 @@ public sealed class MainWindow : Window
             tb.LostKeyboardFocus += (_, _) => Save();
             tb.KeyDown += (_, k) => { if (k.Key == Key.Enter) { Save(); Board.View(n.Id)?.Focus(); } };
             title.Children.Add(tb);
-            Right(Btn(n.IsDevice ? "Ausblenden" : "Entfernen", () => RemoveNode(n)));
-            if (!_g.Nodes.Any(b => b.Kind == NodeKind.Bus && b.Cable != null && n.Kind == NodeKind.Out && _g.SameCable(b.Cable, n)))
-            { Button c = null!; c = Btn("Verbinden …", () => ConnectMenu(n, c)); Right(c); }
-            if (n.Kind is NodeKind.App or NodeKind.Target) Right(Btn("Programm …", () => PickApp(n.Kind, n)));
+            // Verbinden geht per Ziehen, Programm wählen per Doppelklick/Rechtsklick – hier nur noch, was sonst fehlt
+            if (n.IsDevice) Right(Btn("Ausblenden", () => RemoveNode(n)));
+            else Right(Hold("Entfernen", () => RemoveNode(n)));
             if (n.Kind == NodeKind.Bus) { Button c = null!; c = Btn("Kabel …", () => CableMenu(n, c)); Right(c); }
         }
         else
@@ -438,7 +441,7 @@ public sealed class MainWindow : Window
             var f = _g.Find(e!.From)!; var t = _g.Find(e.To)!;
             title.Children.Add(R.Text("Leitung", 11.5, "Muted"));
             var tt = R.Text($"{f.Label}  →  {t.Label}", 14, bold: true); tt.Margin = new Thickness(0, 3, 0, 0); title.Children.Add(tt);
-            Right(Btn("Entfernen", () => RemoveEdge(e)));
+            Right(Hold("Entfernen", () => RemoveEdge(e)));
         }
         Left(title);
 
@@ -457,8 +460,19 @@ public sealed class MainWindow : Window
             if (Mute()) { mb.Foreground = R.B("Danger"); mb.BorderBrush = R.B("Danger"); }
             mb.Margin = new Thickness(24, 0, 0, 0); Left(mb);
             var val = R.Text(R.Db(n?.GainDb ?? e!.GainDb), 13); val.Width = 64; val.Margin = new Thickness(12, 0, 12, 0); val.HorizontalAlignment = HorizontalAlignment.Left; Right(val);
-            var sl = new Slider { Minimum = -60, Maximum = 12, Value = n?.GainDb ?? e!.GainDb, SmallChange = 1, LargeChange = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), ToolTip = "Lautstärke – Doppelklick: 0 dB" };
+            // Klick irgendwo auf die Leiste springt dorthin, und man kann von da aus weiterziehen
+            var sl = new Slider { Minimum = -60, Maximum = 12, Value = n?.GainDb ?? e!.GainDb, SmallChange = 1, LargeChange = 3, IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), ToolTip = "Lautstärke – Doppelklick: 0 dB" };
             AutomationProperties.SetName(sl, "Lautstärke");
+            // nach dem Sprung gleich den Knopf „anfassen“, damit Ziehen ohne neues Klicken weitergeht
+            sl.PreviewMouseLeftButtonDown += (_, a) =>
+            {
+                if (a.OriginalSource is FrameworkElement { TemplatedParent: System.Windows.Controls.Primitives.Thumb } or System.Windows.Controls.Primitives.Thumb) return;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (sl.Template.FindName("PART_Track", sl) is System.Windows.Controls.Primitives.Track { Thumb: { } th } && Mouse.LeftButton == MouseButtonState.Pressed)
+                        th.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent, Source = th });
+                }, DispatcherPriority.Input);
+            };
             bool dirty = false;
             void Done() { if (!dirty) return; dirty = false; Commit(); }
             sl.ValueChanged += (_, a) =>
@@ -476,6 +490,7 @@ public sealed class MainWindow : Window
         _inspector.Child = p; _inspector.Visibility = Visibility.Visible;
     }
 
+    HoldButton Hold(string t, Action a) { var b = new HoldButton(t) { Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; b.Confirmed += a; return b; }
     Button Btn(string t, Action a) { var b = new Button { Content = t, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; b.Click += (_, _) => a(); return b; }
 
     void CableMenu(Node bus, UIElement at)
