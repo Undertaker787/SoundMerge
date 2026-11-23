@@ -13,7 +13,16 @@ public static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Unbehandelt", e.ExceptionObject as Exception);
         if (args.Length >= 4 && args[0] == "--tone")
         {
-            EngineTest.PlayTone(args[1], float.Parse(args[2], CultureInfo.InvariantCulture), double.Parse(args[3], CultureInfo.InvariantCulture));
+            EngineTest.PlayTone(args[1], float.Parse(args[2], CultureInfo.InvariantCulture), double.Parse(args[3], CultureInfo.InvariantCulture),
+                args.Length >= 5 ? float.Parse(args[4], CultureInfo.InvariantCulture) : 0.25f);
+            return 0;
+        }
+        if (args.Contains("--volprobe"))
+        {
+            Paths.Sub = @"data\selftest";
+            var t = new EngineTest();
+            var th = new Thread(t.SessionVolumeProbe); th.SetApartmentState(ApartmentState.MTA); th.Start(); th.Join();
+            System.IO.File.WriteAllLines(System.IO.Path.Combine(Paths.Data, "volprobe.txt"), t.Lines);
             return 0;
         }
         if (args.Contains("--pairs"))

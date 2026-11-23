@@ -20,6 +20,9 @@ public sealed class Mixer : IDisposable
     readonly Dictionary<string, DateTime> _retry = new();
     Dictionary<string, NodeStatus> _status = new();
     readonly RoutingGuard _routing;
+    readonly VolumeGuard _volume = new();
+    /// <summary>Ausgleich je Quelle: ihr Mitschnitt ist um die Programm-Lautstärke leiser (Direktleitung leiser/stumm).</summary>
+    Dictionary<string, float> _comp = new();
     Graph? _g;
     bool _on;
     volatile bool _quit;
@@ -64,7 +67,7 @@ public sealed class Mixer : IDisposable
             _tick++;
             if (_tick % 2 == 0) Safe(CheckDevices);
             if (_on) Safe(Maintain);
-            if (_tick % 3 == 0) Safe(() => _routing.RestorePending());
+            if (_tick % 3 == 0) Safe(() => { _routing.RestorePending(); _volume.RestorePending(); });
         }
     }
 
@@ -91,7 +94,7 @@ public sealed class Mixer : IDisposable
         var lv = new Dictionary<string, float>();
         if (!_on) return lv;
         foreach (var n in g.Nodes)
-            if (n.IsInput && _sources.TryGetValue(n.Id, out var s)) lv[n.Id] = s.TakePeak() * NodeGain(n);
+            if (n.IsInput && _sources.TryGetValue(n.Id, out var s)) lv[n.Id] = s.TakePeak() * NodeGain(n) * Volatile.Read(ref _comp).GetValueOrDefault(n.Id, 1f);
             else if (n.Kind == NodeKind.Out && _sinks.TryGetValue(n.Key, out var k)) lv[n.Id] = k.TakePeak();
         foreach (var b in g.Nodes.Where(n => n.Kind == NodeKind.Bus))
         {
@@ -130,13 +133,35 @@ public sealed class Mixer : IDisposable
             foreach (var s in _sources.Values) s.Stop();
             _sinks.Clear(); _sources.Clear(); _retry.Clear();
             lock (_links) _links.Clear();
-            if (AllowRouting) _routing.ReleaseAll();
+            if (AllowRouting) { _routing.ReleaseAll(); _volume.ReleaseAll(); }
+            Volatile.Write(ref _comp, new Dictionary<string, float>());
             Publish(st);
             return;
         }
 
         var devs = _devs;
         bool Has(string id) => devs.Any(d => d.Id == id);
+
+        // Direktleitungen: Lautstärke/Stumm über die Programm-Lautstärke. Der Mitschnitt wird dadurch mit leiser
+        // (gemessen) – darum bekommt diese Quelle überall sonst den Kehrwert als Ausgleich. Ganz 0 geht nur ohne
+        // weitere Leitungen, sonst −80 dB (unhörbar, aber der Mitschnitt bleibt).
+        var wantVol = new Dictionary<string, float>();
+        var compBy = new Dictionary<string, float>();
+        foreach (var src in g.Nodes.Where(n => n.Kind == NodeKind.App && n.Key.Length > 0))
+            if (g.NativeOf(src.Id) is { } ne && g.Find(ne.To) is { } nt && Has(nt.Key))
+            {
+                float v = Math.Clamp(NodeGain(src) * EdgeGain(ne) * NodeGain(nt), 0f, 1f);
+                bool others = g.Outgoing(src.Id).Any(x => x != ne);
+                if (others) v = Math.Max(v, 1e-4f);
+                if (v < 0.999f) wantVol[src.Key] = v;
+            }
+        if (AllowRouting)
+        {
+            var got = _volume.Apply(wantVol);
+            foreach (var src in g.Nodes.Where(n => n.Kind == NodeKind.App && got.ContainsKey(n.Key) && got[n.Key] > 0)) compBy[src.Id] = 1f / got[src.Key];
+        }
+        Volatile.Write(ref _comp, compBy);
+
         var want = new Dictionary<(string Src, string Dev), float>();
         void Add(Node src, string dev, float gain)
         {
@@ -149,7 +174,7 @@ public sealed class Mixer : IDisposable
             {
                 var to = g.Find(e.To);
                 if (to == null) continue;
-                float v = NodeGain(src) * EdgeGain(e);
+                float v = NodeGain(src) * EdgeGain(e) * compBy.GetValueOrDefault(src.Id, 1f);
                 if (to.Kind == NodeKind.Out) { if (!g.IsNative(e)) Add(src, to.Key, v); }
                 else if (to.Kind == NodeKind.Bus)
                 {
@@ -323,6 +348,58 @@ public sealed class Mixer : IDisposable
         _quit = true;
         _thread.Join(2000);
     }
+}
+
+/// <summary>
+/// Programm-Lautstärke (Windows-Lautstärkemixer) für Direktleitungen, die leiser oder stumm sein sollen.
+/// Merkt sich die alte Lautstärke (data\volume.json) und stellt sie zurück – auch nach einem Absturz.
+/// Nur gesetzt, solange eine Direktleitung nicht auf 0 dB steht.
+/// </summary>
+public sealed class VolumeGuard
+{
+    public sealed class Entry { public string Exe { get; set; } = ""; public float Original { get; set; } = 1; public bool Pending { get; set; } }
+
+    static string FilePath => Path.Combine(Paths.Data, "volume.json");
+    readonly List<Entry> _saved;
+
+    public VolumeGuard()
+    {
+        _saved = Store.Read<List<Entry>>(FilePath) ?? [];
+        foreach (var e in _saved) e.Pending = true;
+    }
+
+    void Save() => Store.Save(FilePath, _saved);
+
+    /// <summary>want: Programm → gewünschte Lautstärke (0..1). Ergebnis: tatsächlich gesetzte Lautstärke je Programm.</summary>
+    public Dictionary<string, float> Apply(Dictionary<string, float> want)
+    {
+        var res = new Dictionary<string, float>();
+        foreach (var e in _saved.Where(e => !e.Pending && !want.ContainsKey(e.Exe)).ToList()) Release(e);
+        foreach (var (exe, v) in want)
+        {
+            var pids = Apps.Pids(exe);
+            if (pids.Count == 0) continue;
+            var entry = _saved.FirstOrDefault(e => e.Exe == exe);
+            if (entry == null)
+            {
+                _saved.Add(entry = new Entry { Exe = exe, Original = Apps.GetSessionVolume(pids) ?? 1 });
+                Save();
+            }
+            else if (entry.Pending) { entry.Pending = false; Save(); }
+            if (Apps.SetSessionVolume(pids, v) > 0) res[exe] = v;
+        }
+        return res;
+    }
+
+    void Release(Entry e)
+    {
+        var pids = Apps.Pids(e.Exe);
+        if (pids.Count > 0 && Apps.SetSessionVolume(pids, e.Original) > 0) _saved.Remove(e); else e.Pending = true;
+        Save();
+    }
+
+    public void ReleaseAll() { foreach (var e in _saved.Where(e => !e.Pending).ToList()) Release(e); }
+    public void RestorePending() { foreach (var e in _saved.Where(e => e.Pending).ToList()) if (Apps.Pids(e.Exe).Count > 0) Release(e); }
 }
 
 /// <summary>

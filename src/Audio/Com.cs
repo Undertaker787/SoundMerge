@@ -100,6 +100,15 @@ public interface IAudioSessionManager2
     [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e);
 }
 
+[ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ISimpleAudioVolume
+{
+    [PreserveSig] int SetMasterVolume(float level, ref Guid ctx);
+    [PreserveSig] int GetMasterVolume(out float level);
+    [PreserveSig] int SetMute(int mute, ref Guid ctx);
+    [PreserveSig] int GetMute(out int mute);
+}
+
 [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IAudioSessionEnumerator
 {

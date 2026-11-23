@@ -84,6 +84,7 @@ public sealed class EngineTest
         try { AppTest(); } catch (Exception ex) { Check("Programm-Mitschnitt", false, ex.ToString()); }
         try { GuardTest(); } catch (Exception ex) { Check("Umleitung im Ablauf", false, ex.ToString()); }
         try { RoutingTest(); } catch (Exception ex) { Check("Umleitung", false, ex.ToString()); }
+        try { SessionVolumeProbe(); } catch (Exception ex) { Check("Programm-Lautstärke", false, ex.ToString()); }
     }
 
     /// <summary>Taktabweichung nachstellen: Schreiber läuft 300 ppm schneller, 60 s lang.</summary>
@@ -349,9 +350,50 @@ public sealed class EngineTest
     }
 
     /// <summary>Hilfsprozess: spielt einen Sinuston auf ein bestimmtes Gerät (0 Hz = lautlos).</summary>
-    public static void PlayTone(string deviceId, float freq, double seconds)
+    /// <summary>
+    /// Kann man eine Direktleitung (Programm spielt selbst) leiser/stumm machen, ohne dass der Mitschnitt fürs
+    /// Virtual Input leiser wird? Hilfsprozess spielt unhörbar leise (−80 dB); gemessen wird der Mitschnitt.
+    /// </summary>
+    public void SessionVolumeProbe()
     {
-        var sink = new Sink("t", deviceId); var src = Source.Tone("t", freq, 0.25f); var link = new Link(src, sink);
+        var l = Devices.List();
+        var dev = l.FirstOrDefault(d => d.Flow == EDataFlow.Render && Devices.IsVirtual(d) && !Devices.IsVirtualCable(d)) ?? QuietCable(l, out _);
+        if (dev == null) { Add("ÜBERSPRUNGEN  Lautstärke der Direktleitung: kein freies virtuelles Gerät"); return; }
+        using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, ["--tone", dev.Id, "660", "10", "0.02"]) { UseShellExecute = false })!;
+        try
+        {
+            Thread.Sleep(1500);
+            double Measure()
+            {
+                var link = new Link(1, 2);
+                var s = Source.App("v", (uint)p.Id); s.SetLinks([link]);
+                bool ok = s.Start();
+                var res = new float[48000 * 2]; int got = 0; var sw = Stopwatch.StartNew();
+                while (ok && got < 24000 && sw.ElapsedMilliseconds < 3000)
+                    if (link.Available > 960) got += link.ReadRaw(res.AsSpan(got * 2), 480); else Thread.Sleep(2);
+                s.Stop();
+                return got >= 20000 ? Goertzel(res, 660, 2000, 16000) : -1;
+            }
+            // Der Mitschnitt kommt NACH der Programm-Lautstärke (gemessen 23.11.2026). Damit die Direktleitung leiser/stumm
+            // sein kann, ohne das Virtual Input leiser zu machen, gleicht der Mischer aus: Mitschnitt × 1/Lautstärke.
+            double before = Measure();
+            int n = Apps.SetSessionVolume([(uint)p.Id], 0.01f);
+            Thread.Sleep(300);
+            double low = Measure();
+            Apps.SetSessionVolume([(uint)p.Id], 0.0001f);
+            Thread.Sleep(300);
+            double tiny = Measure();
+            Apps.SetSessionVolume([(uint)p.Id], 1f);
+            double r1 = low / before / 0.01, r2 = tiny / before / 0.0001;
+            Check("Programm-Lautstärke wirkt genau (Ausgleich möglich)", n > 0 && before > 0 && Math.Abs(r1 - 1) < 0.05 && Math.Abs(r2 - 1) < 0.1,
+                $"{dev.Name}: vorher {before:0.000000}, bei 1 %: ×{r1:0.000}, bei 0,01 %: ×{r2:0.000}");
+        }
+        finally { try { p.Kill(); } catch { } }
+    }
+
+    public static void PlayTone(string deviceId, float freq, double seconds, float amp = 0.25f)
+    {
+        var sink = new Sink("t", deviceId); var src = Source.Tone("t", freq, amp); var link = new Link(src, sink);
         sink.SetLinks([link]); src.SetLinks([link]); src.Start(); sink.Start();
         Thread.Sleep((int)(seconds * 1000));
         sink.Stop(); src.Stop();

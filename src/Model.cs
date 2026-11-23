@@ -51,13 +51,18 @@ public sealed class Graph
     public IEnumerable<Edge> Outgoing(string id) => Edges.Where(e => e.From == id);
     public IEnumerable<Edge> Incoming(string id) => Edges.Where(e => e.To == id);
 
-    /// <summary>App → Gerät: die erste Leitung spielt das Programm selbst (ohne Verzögerung), weitere sind Kopien.</summary>
-    public bool IsNative(Edge e)
+    /// <summary>
+    /// App → Gerät: eine Leitung spielt das Programm selbst (ohne Verzögerung), weitere sind Kopien.
+    /// Bevorzugt die erste nicht stumme – so hängt nichts an der Reihenfolge, in der Leitungen gezogen wurden.
+    /// </summary>
+    public Edge? NativeOf(string appId)
     {
-        var f = Find(e.From); var t = Find(e.To);
-        if (f?.Kind != NodeKind.App || t?.Kind != NodeKind.Out) return false;
-        return Edges.First(x => x.From == e.From && Find(x.To)?.Kind == NodeKind.Out) == e;
+        if (Find(appId)?.Kind != NodeKind.App) return null;
+        var outs = Edges.Where(x => x.From == appId && Find(x.To)?.Kind == NodeKind.Out).ToList();
+        return outs.FirstOrDefault(x => !x.Mute) ?? outs.FirstOrDefault();
     }
+
+    public bool IsNative(Edge e) => Find(e.To)?.Kind == NodeKind.Out && NativeOf(e.From) == e;
 
     /// <summary>null = erlaubt, sonst Begründung für den Benutzer.</summary>
     public string? Why(Node from, Node to)

@@ -97,6 +97,40 @@ public static class Apps
         return res;
     }
 
+    /// <summary>
+    /// Lautstärke der Wiedergabe-Sitzungen dieser Prozesse (wie im Windows-Lautstärkemixer). Wirkt auf das, was das
+    /// Programm selbst abspielt; gibt die Zahl der erreichten Sitzungen zurück.
+    /// </summary>
+    public static int SetSessionVolume(ICollection<uint> pids, float volume) => SessionVolume(pids, volume, out _);
+
+    /// <summary>Aktuelle Programm-Lautstärke (erste Sitzung), null = keine Sitzung.</summary>
+    public static float? GetSessionVolume(ICollection<uint> pids) { SessionVolume(pids, null, out var v); return v; }
+
+    static int SessionVolume(ICollection<uint> pids, float? volume, out float? current)
+    {
+        int n = 0; current = null;
+        var e = Devices.Enumerator();
+        if (e.EnumAudioEndpoints(EDataFlow.Render, 1, out var col) < 0) return 0;
+        col.GetCount(out uint cnt);
+        var ctx = Guid.Empty;
+        for (uint i = 0; i < cnt; i++)
+        {
+            if (col.Item(i, out var d) < 0) continue;
+            var iid = typeof(IAudioSessionManager2).GUID;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out var o) < 0 || ((IAudioSessionManager2)o).GetSessionEnumerator(out var se) < 0) continue;
+            se.GetCount(out int c);
+            for (int k = 0; k < c; k++)
+            {
+                if (se.GetSession(k, out var so) < 0 || so is not IAudioSessionControl2 s) continue;
+                s.GetProcessId(out uint pid);
+                if (!pids.Contains(pid) || so is not ISimpleAudioVolume v) continue;
+                if (current == null && v.GetMasterVolume(out var cur) >= 0) current = cur;
+                if (volume is { } vol && v.SetMasterVolume(Math.Clamp(vol, 0, 1), ref ctx) >= 0) n++;
+            }
+        }
+        return n;
+    }
+
     /// <summary>Auswahlliste für „+ Programm“: erst mit Ton, dann alle mit Fenster.</summary>
     public static List<AppInfo> Candidates()
     {
