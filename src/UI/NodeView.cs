@@ -128,6 +128,8 @@ public sealed class NodeView : UserControl
     readonly Grid _iconHost;
     readonly WrapPanel _mix;
     readonly List<(Path Fill, Line Cut)> _notches = [];
+    readonly Path? _dashPath;
+    bool _joinTop, _joinBottom;
     double _meterMax;
     float _shown;
 
@@ -156,7 +158,14 @@ public sealed class NodeView : UserControl
         var g = new Grid(); g.Children.Add(row); g.Children.Add(track); g.Children.Add(_meter);
         _box = new Border { CornerRadius = new CornerRadius(10), Background = R.B("Surface"), BorderThickness = new Thickness(1.5), Child = g };
         _dash = new Border { Margin = new Thickness(-5), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-        _dash.Child = new Rectangle { RadiusX = R.Rad(13), RadiusY = R.Rad(13), Stroke = R.B("Select"), StrokeThickness = 2, StrokeDashArray = [3, 2.5] };
+        if (R.Angular)
+        {
+            // eckiger Stil: der Auswahlrahmen folgt den abgeschnittenen Ecken
+            _dashPath = new Path { Stroke = R.B("Select"), StrokeThickness = 2, StrokeDashArray = [3, 2.5], StrokeLineJoin = PenLineJoin.Miter };
+            _dash.Child = _dashPath;
+            _dash.SizeChanged += (_, _) => DashShape();
+        }
+        else _dash.Child = new Rectangle { RadiusX = R.Rad(13), RadiusY = R.Rad(13), Stroke = R.B("Select"), StrokeThickness = 2, StrokeDashArray = [3, 2.5] };
         var outer = new Grid(); outer.Children.Add(_box);
         // eckiger Stil: zwei abgeschnittene Ecken (oben rechts, unten links) wie bei Platinen-Bauteilen
         if (R.Angular)
@@ -175,6 +184,21 @@ public sealed class NodeView : UserControl
         Content = outer;
         MouseEnter += (_, _) => _box.Background = R.B("Surface2");
         MouseLeave += (_, _) => _box.Background = R.B("Surface");
+    }
+
+    /// <summary>Umriss des Kastens, 5 px nach außen versetzt. Eine 12-px-Fase wird dabei länger:
+    /// 12 + 5·(2 − √2) ≈ 15 px je Kante (parallel verschoben, bleibt 45°). Linie liegt 1 px innen (Strichbreite 2).</summary>
+    void DashShape()
+    {
+        if (_dashPath == null) return;
+        double w = _dash.ActualWidth, h = _dash.ActualHeight, i = 1;
+        if (w <= 0 || h <= 0) return;
+        double c = 12 + 5 * (2 - Math.Sqrt(2)) - i * (2 - Math.Sqrt(2));
+        double ct = _joinTop ? 0 : c, cb = _joinBottom ? 0 : c;
+        var f = new PathFigure { StartPoint = new Point(i, i), IsClosed = true };
+        foreach (var p in new[] { new Point(w - i - ct, i), new Point(w - i, i + ct), new Point(w - i, h - i), new Point(i + cb, h - i), new Point(i, h - i - cb) })
+            f.Segments.Add(new LineSegment(p, true));
+        _dashPath.Data = new PathGeometry([f]);
     }
 
     static string Glyph(Node n) => n.Kind switch
@@ -204,6 +228,7 @@ public sealed class NodeView : UserControl
         _sub.TextWrapping = Node.Kind == NodeKind.Bus ? TextWrapping.Wrap : TextWrapping.NoWrap;
         _gain.Text = Node.GainDb != 0 ? R.Db(Node.GainDb) : "";
         _muteIcon.Visibility = Node.Mute ? Visibility.Visible : Visibility.Collapsed;
+        if (_joinTop != joinTop || _joinBottom != joinBottom) { _joinTop = joinTop; _joinBottom = joinBottom; DashShape(); }
         double tl = joinTop ? 0 : R.Rad(10), bl = joinBottom ? 0 : R.Rad(10);
         _box.CornerRadius = new CornerRadius(tl, tl, bl, bl);
         _box.BorderBrush = R.B(Node.Kind == NodeKind.Bus ? "Accent" : Connected ? "LineStrong" : "Line");
