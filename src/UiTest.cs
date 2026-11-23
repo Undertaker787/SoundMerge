@@ -1,0 +1,158 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using SoundMerge.Audio;
+using SoundMerge.UI;
+
+namespace SoundMerge;
+
+/// <summary>Oberflächen-Selbsttest: Fenster außerhalb des Bildschirms, ohne Fokus, ohne Umleitung, ohne Ton auf echten Geräten.</summary>
+public static class UiTest
+{
+    static readonly List<string> Lines = [];
+    static int _bad, _ok;
+
+    static void Check(string n, bool ok, string d = "") { if (ok) _ok++; else _bad++; Lines.Add($"{(ok ? "OK  " : "FEHL")}  {n}{(d.Length > 0 ? "  – " + d : "")}"); }
+
+    static void Pump(int ms = 60)
+    {
+        var f = new DispatcherFrame();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+        t.Tick += (_, _) => { t.Stop(); f.Continue = false; };
+        t.Start();
+        Dispatcher.PushFrame(f);
+    }
+
+    static void Shot(MainWindow w, string name)
+    {
+        Pump();
+        var el = w.RootElement;
+        var bmp = new RenderTargetBitmap((int)el.ActualWidth, (int)el.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        bmp.Render(el);
+        var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = File.Create(Path.Combine(Paths.Data, name + ".png")); enc.Save(fs);
+    }
+
+    public static int Run()
+    {
+        try { foreach (var f in Directory.GetFiles(Path.Combine(Paths.Data, "profiles"))) File.Delete(f); } catch { }
+        var app = Program.NewApp();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        app.DispatcherUnhandledException += (_, e) => { Check("Ausnahme", false, e.Exception.ToString()); e.Handled = true; };
+        try { Body(); } catch (Exception ex) { Check("Oberfläche", false, ex.ToString()); }
+        File.WriteAllText(Path.Combine(Paths.Data, "ui.txt"), string.Join("\r\n", Lines) + $"\r\n\r\n{_ok} ok, {_bad} Fehler\r\n");
+        return _bad;
+    }
+
+    static void Body()
+    {
+        using var mx = new Mixer { AllowRouting = false };
+        var w = new MainWindow(mx, new Settings()) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, Width = 1220, Height = 900 };
+        w.Show(); Pump(200);
+        var b = w.Board;
+        Check("Aus beim ersten Start", !w.On);
+        Check("Skizze aufgebaut", w.Graph.Edges.Count == 8, w.Graph.Edges.Count + " Leitungen");
+        Shot(w, "01-start");
+
+        Node By(NodeKind k, string label) => w.Graph.Nodes.First(n => n.Kind == k && n.Label == label);
+        Edge Wire(Node a, Node c) => w.Graph.Edges.First(e => e.From == a.Id && e.To == c.Id);
+
+        // Kästen überdecken sich nicht, keine Leitung läuft durch einen fremden Kasten
+        bool Clean(out string why)
+        {
+            why = "";
+            var rs = b.Views.Values.Select(v => (v, R: new Rect(System.Windows.Controls.Canvas.GetLeft(v), System.Windows.Controls.Canvas.GetTop(v), v.Width, v.Height))).ToList();
+            for (int i = 0; i < rs.Count; i++)
+                for (int k = i + 1; k < rs.Count; k++)
+                {
+                    var x = Rect.Intersect(rs[i].R, rs[k].R);
+                    if (!x.IsEmpty && x.Height > 3 && x.Width > 3) { why = $"{rs[i].v.Node.Label} / {rs[k].v.Node.Label}"; return false; }
+                }
+            foreach (var e in w.Graph.Edges.Where(e => b.Views.ContainsKey(e.From) && b.Views.ContainsKey(e.To)))
+                for (double t = 0.02; t < 0.98; t += 0.02)
+                {
+                    var p = b.PathPoint(e.Id, t);
+                    foreach (var (v, r) in rs)
+                        if (v.Node.Id != e.From && v.Node.Id != e.To && r.Contains(p)) { why = $"Leitung läuft durch {v.Node.Label}"; return false; }
+                }
+            return true;
+        }
+        Check("Prüfpunkte liegen auf den Leitungen", w.Graph.Edges.All(e => b.PathPoint(e.Id, 0.5).X > 250));
+        foreach (var (sw, sh) in new[] { (960, 560), (1220, 900), (1920, 1080) })
+        {
+            w.Width = sw; w.Height = sh; Pump(120);
+            Check($"Anordnung sauber bei {sw} px", Clean(out var why), why);
+            Shot(w, $"02-breite-{sw}");
+        }
+        w.Width = 1220; w.Height = 900; Pump(120);
+
+        // Leitung wie auf der Skizze auswählen: Spotify → Soundbar
+        var e1 = Wire(By(NodeKind.App, "Spotify"), By(NodeKind.Out, "Soundbar"));
+        var pp = b.PathPoint(e1.Id, 0.8); var he = b.HitEdge(pp);
+        Check("Leitung anklickbar", he?.Id == e1.Id, $"Punkt {pp.X:0},{pp.Y:0} → {(he == null ? "nichts" : w.Graph.Find(he.From)!.Label + " → " + w.Graph.Find(he.To)!.Label)}");
+        Check("jede Leitung am Ende anklickbar", w.Graph.Edges.All(x => b.HitEdge(b.PathPoint(x.Id, 0.5)) != null));
+        // keine Zeile links auf gleicher Höhe wie eine rechts
+        double Y(Node n) => System.Windows.Controls.Canvas.GetTop(b.View(n.Id)!) + b.View(n.Id)!.Height / 2;
+        var lft = w.Graph.Nodes.Where(n => n.IsInput && b.View(n.Id) != null).Select(Y).ToList();
+        double gap = w.Graph.Nodes.Where(n => n.IsOutput && b.View(n.Id) != null).Min(n => lft.Min(y => Math.Abs(y - Y(n))));
+        Check("Zeilen links/rechts versetzt", gap > 8, $"kleinster Abstand {gap:0} px");
+        b.SelectEdge(e1.Id); Pump();
+        Shot(w, "03-leitung-gewaehlt");
+
+        int before = w.Graph.Edges.Count;
+        b.DropOn(b.View(By(NodeKind.Mic, "Mic").Id)!, true, b.View(By(NodeKind.Out, "Headset").Id)); Pump();
+        Check("Verbinden per Ziehen", w.Graph.Edges.Count == before + 1);
+        b.DropOn(b.View(By(NodeKind.Out, "Headset").Id)!, false, b.View(By(NodeKind.Mic, "Mic").Id)); Pump();
+        Check("doppelte Leitung abgelehnt", w.Graph.Edges.Count == before + 1);
+        Shot(w, "04-hinweis");
+        w.Undo(); Pump();
+        Check("Rückgängig", w.Graph.Edges.Count == before);
+        w.Redo(); Pump();
+        Check("Wiederholen", w.Graph.Edges.Count == before + 1);
+        w.Undo(); Pump();
+        b.DropOn(b.View(By(NodeKind.Mic, "Mic").Id)!, true, b.View(By(NodeKind.Target, "Discord").Id)); Pump();
+        Check("Mic → Discord direkt abgelehnt", w.Graph.Edges.Count == before);
+        var cable = w.Graph.Nodes.First(n => n.Kind == NodeKind.Out && n.Name.StartsWith("CABLE Input"));
+        Check("Kabel hinter Virtual Input gesperrt", b.View(cable.Id)!.Locked && w.Graph.Why(By(NodeKind.Mic, "Mic"), cable) != null);
+
+        b.SelectNode(w.Graph.Nodes.First(n => n.Kind == NodeKind.Bus).Id); Shot(w, "05-virtual-input");
+        b.SelectNode(By(NodeKind.Mic, "Mic").Id); Shot(w, "06-mic");
+
+        w.PickApp(NodeKind.App, null); Pump(1500);
+        Check("Programmauswahl offen", w.DialogOpen);
+        Shot(w, "07-programm");
+        w.CloseDialog();
+        Check("DJ Pro, Opera, Fortnite da", By(NodeKind.App, "DJ Pro").Key == "djayapp.exe" && By(NodeKind.App, "Opera").Key == "opera.exe" && Wire(w.Graph.Nodes.First(n => n.Kind == NodeKind.Bus), By(NodeKind.Target, "Fortnite")) != null);
+        Check("Opera-Leitung anfangs stumm", Wire(By(NodeKind.App, "Opera"), w.Graph.Nodes.First(n => n.Kind == NodeKind.Bus)).Mute);
+
+        var p2 = Store.Load(w.Graph.Name);
+        Check("Profil automatisch gespeichert", p2 != null && p2.Edges.Count == w.Graph.Edges.Count);
+
+        for (int i = 0; i < 2; i++) w.Graph.Nodes.Add(new Node { Kind = NodeKind.Bus, Name = "Virtual Input " + (i + 2) });
+        var b2 = w.Graph.Nodes.Last();
+        w.Graph.Edges.Add(new Edge { From = By(NodeKind.Loop, "Soundbar").Id, To = b2.Id });
+        w.Graph.Edges.Add(new Edge { From = b2.Id, To = By(NodeKind.Out, "Headset").Id });
+        w.Commit(); Pump(150);
+        Check("drei Virtual Inputs überdecken nichts", Clean(out var why3), why3);
+        Shot(w, "08-drei-virtual-inputs");
+        w.Undo();
+
+        // Betrieb: nur Testtöne auf das virtuelle Kabel; echte Geräte werden nicht geöffnet
+        bool busy = Apps.Sessions().Any(s => s.State == 1 && mx.CurrentDevices.Any(d => d.Id == s.DeviceId && Devices.IsVirtualCable(d)));
+        if (busy) Lines.Add("ÜBERSPRUNGEN  Betrieb: Kabel wird gerade benutzt");
+        else
+        {
+            mx.SourceOverride = n => n.Kind == NodeKind.Mic ? Source.Tone(n.Id, 300, 0.25f) : Source.Tone(n.Id, 900, 0.06f);
+            w.Graph.Edges.RemoveAll(e => w.Graph.Find(e.To)!.Kind == NodeKind.Out);
+            w.Commit();
+            w.SetOn(true); mx.Flush(); Pump(1200);
+            Check("Pegel sichtbar", b.View(By(NodeKind.Mic, "Mic").Id)!.Level > 0.1 && b.View(w.Graph.Nodes.First(n => n.Kind == NodeKind.Bus).Id)!.Level > 0.1);
+            Shot(w, "09-laeuft");
+            w.SetOn(false); mx.Flush(); Pump();
+            Check("Stoppen", !w.On && mx.Status.Count == 0);
+        }
+        w.Close();
+    }
+}

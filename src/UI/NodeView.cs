@@ -1,0 +1,162 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using SoundMerge.Audio;
+
+namespace SoundMerge.UI;
+
+public static class R
+{
+    public static Brush B(string k) => (Brush)Application.Current.FindResource(k);
+    public static Style S(string k) => (Style)Application.Current.FindResource(k);
+    public static FontFamily Icons => (FontFamily)Application.Current.FindResource("Icons");
+
+    public static TextBlock Text(string t, double size = 13, string brush = "Text", bool bold = false) => new()
+    { Text = t, FontSize = size, Foreground = B(brush), FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+
+    public static TextBlock Icon(string g, double size = 14, string brush = "Text") => new()
+    { Text = g, FontFamily = Icons, FontSize = size, Foreground = B(brush), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+
+    /// <summary>Zwei Leitungen werden eine – Symbol für Virtual Input und App.</summary>
+    public static FrameworkElement Merge(double size) => new System.Windows.Shapes.Path
+    {
+        Data = Geometry.Parse("M2,5 C11,5 8,12 15,12 M2,19 C11,19 8,12 15,12 L22,12 M18,8 L22,12 L18,16"), Stroke = B("Accent"), StrokeThickness = 2.4,
+        StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, Width = size, Height = size, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    public static string Db(double v) => v <= -60 ? "−∞ dB" : v == 0 ? "0 dB" : (v > 0 ? "+" : "−") + Math.Abs(v).ToString(Math.Abs(v) % 1 < 0.05 ? "0" : "0.0") + " dB";
+
+    static readonly Dictionary<string, ImageSource?> IconCache = new();
+    public static ImageSource? AppIcon(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        if (IconCache.TryGetValue(path, out var c)) return c;
+        ImageSource? src = null;
+        try
+        {
+            ExtractIconExW(path, 0, out var big, IntPtr.Zero, 1);
+            if (big != IntPtr.Zero)
+            {
+                src = Imaging.CreateBitmapSourceFromHIcon(big, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                src.Freeze();
+                DestroyIcon(big);
+            }
+        }
+        catch { }
+        return IconCache[path] = src;
+    }
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern uint ExtractIconExW(string f, int i, out IntPtr big, IntPtr small, uint n);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+}
+
+/// <summary>Ein Kasten auf dem Brett (Gerät, Programm oder Virtual Input).</summary>
+public sealed class NodeView : UserControl
+{
+    public const double DevW = 236, DevH = 56, BusW = 212, BusH = 92;
+
+    public Node Node { get; }
+    public bool Connected { get; private set; }
+    public bool Locked { get; private set; }
+    readonly Border _box, _dash;
+    readonly TextBlock _title, _sub, _gain, _muteIcon;
+    readonly Rectangle _meter;
+    readonly Grid _iconHost;
+    double _meterMax;
+    float _shown;
+
+    public NodeView(Node n)
+    {
+        Node = n;
+        bool bus = n.Kind == NodeKind.Bus;
+        Width = bus ? BusW : DevW; Height = bus ? BusH : DevH;
+        Focusable = true; FocusVisualStyle = R.S("Focus"); Cursor = Cursors.Hand;
+
+        _title = R.Text("", 13.5, bold: true);
+        _sub = R.Text("", 11.5, "Muted");
+        _gain = R.Text("", 11, "Muted"); _gain.Margin = new Thickness(6, 0, 0, 0);
+        _muteIcon = R.Icon("\uE74F", 13, "Danger"); _muteIcon.Margin = new Thickness(6, 0, 0, 0);
+        _iconHost = new Grid { Width = 24, Height = 24, Margin = new Thickness(0, 0, 10, 0) };
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        texts.Children.Add(_title); texts.Children.Add(_sub);
+        var row = new DockPanel { Margin = new Thickness(14, 0, 14, 3), LastChildFill = true };
+        DockPanel.SetDock(_iconHost, Dock.Left); DockPanel.SetDock(_muteIcon, Dock.Right); DockPanel.SetDock(_gain, Dock.Right);
+        row.Children.Add(_iconHost); row.Children.Add(_muteIcon); row.Children.Add(_gain); row.Children.Add(texts);
+        _meter = new Rectangle { Height = 3, RadiusX = 1.5, RadiusY = 1.5, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Width = 0, Margin = new Thickness(12, 0, 12, 5) };
+        _meterMax = Width - 26;
+        var track = new Rectangle { Height = 3, RadiusX = 1.5, RadiusY = 1.5, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 5), Fill = R.B("Line") };
+        var g = new Grid(); g.Children.Add(row); g.Children.Add(track); g.Children.Add(_meter);
+        _box = new Border { CornerRadius = new CornerRadius(10), Background = R.B("Surface"), BorderThickness = new Thickness(1.5), Child = g };
+        _dash = new Border { Margin = new Thickness(-5), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        _dash.Child = new Rectangle { RadiusX = 13, RadiusY = 13, Stroke = R.B("Select"), StrokeThickness = 2, StrokeDashArray = [3, 2.5] };
+        var outer = new Grid(); outer.Children.Add(_box); outer.Children.Add(_dash);
+        Content = outer;
+        MouseEnter += (_, _) => _box.Background = R.B("Surface2");
+        MouseLeave += (_, _) => _box.Background = R.B("Surface");
+    }
+
+    static string Glyph(Node n) => n.Kind switch
+    {
+        NodeKind.Mic => "\uE720",
+        NodeKind.App or NodeKind.Target => "\uECAA",
+        _ => Has(n, "headset", "kopfh", "head") ? "\uE7F6" : Has(n, "soundbar", "lautsprecher", "speaker", "box") ? "\uE7F5" : Has(n, "cable", "virtual") ? "\uE88E" : "\uE7F4",
+    };
+    static bool Has(Node n, params string[] w) => w.Any(x => (n.Alias.Length > 0 ? n.Alias : n.Name).Contains(x, StringComparison.OrdinalIgnoreCase) || (n.Alias.Length == 0 && n.Name.Contains(x, StringComparison.OrdinalIgnoreCase)));
+
+    public void Update(Graph g, NodeStatus? st, bool on, bool locked, string lockText, bool joinTop, bool joinBottom, string busSub)
+    {
+        Locked = locked;
+        Connected = g.Edges.Any(e => e.From == Node.Id || e.To == Node.Id);
+        _title.Text = Node.IsDevice && Node.Alias.Length == 0 ? Short(Node.Name) : Node.Label;
+        string baseSub = Node.Kind switch
+        {
+            NodeKind.Loop => "alles, was hier läuft",
+            NodeKind.App => Node.Key.Length == 0 ? "Doppelklick: Programm wählen" : Node.Alias.Length > 0 ? Node.Name : "Ton des Programms",
+            NodeKind.Target => Node.Key.Length == 0 ? "Doppelklick: Programm wählen" : "bekommt Mikrofon",
+            NodeKind.Bus => busSub,
+            _ => Node.Alias.Length > 0 ? Short(Node.Name) : Adapter(Node.Name),
+        };
+        bool issue = on && st is { State: NodeState.Warn or NodeState.Error or NodeState.Waiting };
+        _sub.Text = locked ? Short(Node.Name) + " · " + lockText : issue ? st!.Text : baseSub;
+        _sub.Foreground = R.B(issue && !locked ? (st!.State == NodeState.Error ? "Danger" : st.State == NodeState.Warn ? "Warn" : "Muted") : "Muted");
+        _sub.TextWrapping = Node.Kind == NodeKind.Bus ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        _gain.Text = Node.GainDb != 0 ? R.Db(Node.GainDb) : "";
+        _muteIcon.Visibility = Node.Mute ? Visibility.Visible : Visibility.Collapsed;
+        double tl = joinTop ? 0 : 10, bl = joinBottom ? 0 : 10;
+        _box.CornerRadius = new CornerRadius(tl, tl, bl, bl);
+        _box.BorderBrush = R.B(Node.Kind == NodeKind.Bus ? "Accent" : Connected ? "LineStrong" : "Line");
+        _box.Opacity = locked ? 0.55 : Connected || Node.Kind == NodeKind.Bus ? 1 : 0.72;
+        _iconHost.Children.Clear();
+        var img = Node.Kind is NodeKind.App or NodeKind.Target ? R.AppIcon(Node.Path) : null;
+        if (img != null) _iconHost.Children.Add(new Image { Source = img, Width = 22, Height = 22 });
+        else if (Node.Kind == NodeKind.Bus) _iconHost.Children.Add(R.Merge(22));
+        else _iconHost.Children.Add(R.Icon(locked ? "\uE72E" : Glyph(Node), 18, "Muted"));
+        ToolTip = $"{Node.Name}{(issue || (on && st is { Text.Length: > 0 }) ? "\n" + st!.Text : "")}";
+        AutomationProperties.SetName(this, $"{Node.Label}, {Kind(Node.Kind)}");
+        AutomationProperties.SetHelpText(this, _sub.Text);
+    }
+
+    public static string Kind(NodeKind k) => k switch
+    { NodeKind.Mic => "Mikrofon", NodeKind.Loop => "Mitschnitt eines Geräts", NodeKind.App => "Programm", NodeKind.Bus => "Virtual Input", NodeKind.Out => "Ausgabegerät", _ => "Programm mit Mikrofon" };
+
+    static string Short(string n) { int i = n.IndexOf(" ("); return i > 0 ? n[..i] : n; }
+    static string Adapter(string n) { int i = n.IndexOf('('); return i > 0 ? n[(i + 1)..].TrimEnd(')') : ""; }
+
+    public void Select(bool s) { _dash.Visibility = s ? Visibility.Visible : Visibility.Collapsed; }
+    public void Highlight(bool ok, bool bad) { _box.BorderBrush = ok ? R.B("Select") : bad ? R.B("Danger") : _box.BorderBrush; }
+
+    public float Level => _shown;
+    public void SetLevel(float peak)
+    {
+        _shown = Math.Max(peak, _shown * 0.82f);
+        if (_shown < 0.0005f) _shown = 0;
+        double db = 20 * Math.Log10(Math.Max(_shown, 1e-5));
+        _meter.Width = Math.Max(0, _meterMax * Math.Clamp((db + 60) / 60, 0, 1));
+        _meter.Fill = R.B(db > -1 ? "Danger" : db > -8 ? "Warn" : "Select");
+    }
+}

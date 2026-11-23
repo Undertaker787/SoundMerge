@@ -1,0 +1,568 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shell;
+using System.Windows.Threading;
+using SoundMerge.Audio;
+
+namespace SoundMerge.UI;
+
+public sealed class MainWindow : Window
+{
+    readonly Mixer _mx;
+    readonly Settings _set;
+    Graph _g;
+    bool _on;
+    readonly Stack<string> _undo = new(), _redo = new();
+    string _last = "";
+
+    public readonly Board Board = new();
+    readonly Button _power, _profile, _max;
+    readonly TextBlock _status, _right;
+    readonly Border _inspector, _toast, _overlay;
+    readonly TextBlock _toastText;
+    readonly DispatcherTimer _levels, _toastTimer;
+    readonly Grid _root;
+    public Graph Graph => _g;
+    public bool On => _on;
+    public FrameworkElement RootElement => _root;
+
+    public MainWindow(Mixer mx, Settings set)
+    {
+        _mx = mx; _set = set;
+        Title = "SoundMerge"; Width = 1220; Height = 860; MinWidth = 960; MinHeight = 560;
+        Background = R.B("Bg"); Foreground = R.B("Text");
+        FontFamily = (FontFamily)Application.Current.FindResource("Font"); FontSize = 13;
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+        try { Icon = BitmapFrame.Create(new Uri("pack://application:,,,/assets/icon.ico")); } catch { }
+        WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 46, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
+        if (set.Window is { Length: 4 } w && w[2] > 400 && SystemParameters.VirtualScreenLeft - 50 < w[0] && w[0] < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 100
+            && SystemParameters.VirtualScreenTop - 50 < w[1] && w[1] < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 100)
+        { WindowStartupLocation = WindowStartupLocation.Manual; Left = w[0]; Top = w[1]; Width = w[2]; Height = w[3]; }
+        else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        if (set.Maximized) WindowState = WindowState.Maximized;
+
+        // ---- Profil laden ----
+        _mx.Flush();
+        var devs = _mx.CurrentDevices;
+        _g = Store.Load(set.Profile) ?? Graph.FromSketch(devs);
+        _g.SyncDevices(devs);
+        FindIcons();
+        set.Profile = _g.Name;
+        Store.Save(_g);
+        _last = Json();
+
+        // ---- Aufbau ----
+        _root = new Grid { Background = R.B("Bg") };
+        foreach (var gl in new[] { new GridLength(46), new GridLength(52), new GridLength(1, GridUnitType.Star), GridLength.Auto, new GridLength(30) }) _root.RowDefinitions.Add(new RowDefinition { Height = gl });
+
+        var bar = new DockPanel { Background = R.B("Bar"), LastChildFill = true };
+        var caps = new StackPanel { Orientation = Orientation.Horizontal };
+        Button Cap(string glyph, string name, Action a, string? tag = null) { var b = new Button { Content = glyph, Style = R.S("Caption"), Tag = tag, ToolTip = name }; AutomationProperties.SetName(b, name); WindowChrome.SetIsHitTestVisibleInChrome(b, true); b.Click += (_, _) => a(); caps.Children.Add(b); return b; }
+        Cap("\uE921", "Minimieren", () => WindowState = WindowState.Minimized);
+        _max = Cap("\uE922", "Maximieren", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+        Cap("\uE8BB", "Schließen (stellt alle Umleitungen zurück)", Close, "close");
+        DockPanel.SetDock(caps, Dock.Right); bar.Children.Add(caps);
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 18, 0) };
+        brand.Children.Add(R.Merge(17));
+        var bt = R.Text("SoundMerge", 14, bold: true); bt.Margin = new Thickness(9, 0, 0, 0); brand.Children.Add(bt);
+        DockPanel.SetDock(brand, Dock.Left); bar.Children.Add(brand);
+        _profile = Chrome(new Button { Style = R.S("Ghost"), ToolTip = "Profil wechseln, anlegen, umbenennen" });
+        _profile.Click += (_, _) => ProfileMenu();
+        DockPanel.SetDock(_profile, Dock.Left); bar.Children.Add(_profile);
+        _power = Chrome(new Button { Style = R.S("Primary"), MinWidth = 118, Margin = new Thickness(0, 0, 14, 0) });
+        _power.Click += (_, _) => SetOn(!_on);
+        DockPanel.SetDock(_power, Dock.Right); bar.Children.Add(_power);
+        var undo = Chrome(IconButton("\uE7A7", "Rückgängig (Strg+Z)", Undo)); var redo = Chrome(IconButton("\uE7A6", "Wiederholen (Strg+Y)", Redo));
+        var ur = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0) }; ur.Children.Add(undo); ur.Children.Add(redo);
+        DockPanel.SetDock(ur, Dock.Right); bar.Children.Add(ur);
+        bar.Children.Add(new Border());
+        foreach (FrameworkElement f in bar.Children) f.VerticalAlignment = f == caps ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+        Add(bar, 0);
+
+        var heads = new Grid { Margin = new Thickness(Board.Pad, 0, Board.Pad, 0) };
+        heads.Children.Add(Head("Input", HorizontalAlignment.Left, ("Programm", () => PickApp(NodeKind.App, null)), ("Gerät", () => DeviceMenu(true))));
+        heads.Children.Add(Head("Merge", HorizontalAlignment.Center, ("Virtual Input", AddBus)));
+        heads.Children.Add(Head("Output", HorizontalAlignment.Right, ("Programm", () => PickApp(NodeKind.Target, null)), ("Gerät", () => DeviceMenu(false))));
+        Add(heads, 1);
+
+        var sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = Board, Focusable = false };
+        Board.VerticalAlignment = VerticalAlignment.Top;
+        sv.SizeChanged += (_, _) => Board.MinHeight = sv.ActualHeight;
+        Add(sv, 2);
+
+        _inspector = new Border { Background = R.B("Bar"), BorderBrush = R.B("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed, Padding = new Thickness(20, 10, 20, 10) };
+        Add(_inspector, 3);
+
+        var sb = new DockPanel { Background = R.B("Bar") };
+        _right = R.Text("", 12, "Muted"); _right.Margin = new Thickness(0, 0, 16, 0); DockPanel.SetDock(_right, Dock.Right); sb.Children.Add(_right);
+        _status = R.Text("", 12, "Muted"); _status.Margin = new Thickness(16, 0, 16, 0); sb.Children.Add(_status);
+        Add(new Border { Child = sb, BorderBrush = R.B("Line"), BorderThickness = new Thickness(0, 1, 0, 0) }, 4);
+
+        _toastText = R.Text("", 13); _toastText.TextWrapping = TextWrapping.Wrap;
+        _toast = new Border { Child = _toastText, Background = R.B("Surface2"), BorderBrush = R.B("Warn"), BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 9, 14, 9), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 16), Visibility = Visibility.Collapsed };
+        Add(_toast, 2);
+        _overlay = new Border { Background = new SolidColorBrush(Color.FromArgb(0xB0, 0x08, 0x09, 0x0D)), Visibility = Visibility.Collapsed };
+        Grid.SetRowSpan(_overlay, 5); _root.Children.Add(_overlay);
+        Content = _root;
+
+        // ---- Verhalten ----
+        Board.LockInfo = n => n.Kind == NodeKind.Out && _g.Nodes.FirstOrDefault(b => b.Kind == NodeKind.Bus && b.Cable != null && _g.SameCable(b.Cable, n)) is { } bus ? (true, bus.Label) : (false, "");
+        Board.BusSub = BusSub;
+        Board.SelectionChanged += BuildInspector;
+        Board.Message += Toast;
+        Board.ConnectRequested += Connect;
+        Board.Activated += n => { if (n.Kind is NodeKind.App or NodeKind.Target) PickApp(n.Kind, n); else Board.SelectNode(n.Id); };
+        Board.NodeMenu += NodeMenu;
+        Board.EdgeMenu += e => { var m = new ContextMenu(); Item(m, e.Mute ? "Ton an" : "Stumm", () => { e.Mute = !e.Mute; Commit(); }); Item(m, "Leitung entfernen", () => RemoveEdge(e)); Open(m, Board); };
+        Board.WheelGain += (n, d) => { n.GainDb = Math.Clamp(n.GainDb + d, -60, 12); Commit(); };
+        _mx.DevicesChanged += l => Dispatcher.BeginInvoke(() => { if (_g.SyncDevices(l)) Commit(undo: false); else Reload(); });
+        _mx.StatusChanged += () => Dispatcher.BeginInvoke(ShowStatus);
+        StateChanged += (_, _) => { bool m = WindowState == WindowState.Maximized; _max.Content = m ? "\uE923" : "\uE922"; _root.Margin = m ? new Thickness(7) : new Thickness(0); };
+        PreviewKeyDown += Keys;
+        _levels = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
+        _levels.Tick += (_, _) => { if (WindowState != WindowState.Minimized && IsVisible) { Board.SetLevels(_mx.TakeLevels(_g)); Stats(); } };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); _toast.Visibility = Visibility.Collapsed; };
+        Closing += (_, _) =>
+        {
+            _levels.Stop();
+            _set.Maximized = WindowState == WindowState.Maximized;
+            var rb = RestoreBounds; if (!rb.IsEmpty) _set.Window = [rb.Left, rb.Top, rb.Width, rb.Height];
+            Store.Save(_set); Store.Save(_g);
+        };
+        Reload();
+        ShowPower();
+    }
+
+    /// <summary>Symbole der Programme, soweit sie laufen (bleiben danach gespeichert).</summary>
+    bool FindIcons()
+    {
+        var miss = _g.Nodes.Where(n => n.Kind is NodeKind.App or NodeKind.Target && n.Path == null && n.Key.Length > 0).ToList();
+        if (miss.Count == 0) return false;
+        var snap = Apps.Snapshot(); bool any = false;
+        foreach (var n in miss)
+            if (Apps.Pids(n.Key, snap) is { Count: > 0 } pids && Apps.ImagePath(pids[0]) is { } path) { n.Path = path; any = true; }
+        return any;
+    }
+
+    T Chrome<T>(T el) where T : UIElement { WindowChrome.SetIsHitTestVisibleInChrome(el, true); return el; }
+    void Add(UIElement e, int row) { Grid.SetRow(e, row); _root.Children.Add(e); }
+
+    Button IconButton(string glyph, string name, Action a)
+    {
+        var b = new Button { Content = R.Icon(glyph, 14), Style = R.S("Ghost"), ToolTip = name, MinWidth = 32, Padding = new Thickness(6, 4, 6, 4) };
+        AutomationProperties.SetName(b, name); b.Click += (_, _) => a(); return b;
+    }
+
+    FrameworkElement Head(string title, HorizontalAlignment al, params (string, Action)[] add)
+    {
+        var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = al, VerticalAlignment = VerticalAlignment.Center, Width = al == HorizontalAlignment.Center ? double.NaN : NodeView.DevW };
+        var t = R.Text(title, 18, bold: true); t.Margin = new Thickness(2, 0, 10, 2); p.Children.Add(t);
+        foreach (var (name, a) in add)
+        {
+            var c = new StackPanel { Orientation = Orientation.Horizontal };
+            var ic = R.Icon("\uE710", 10, "Muted"); ic.Margin = new Thickness(0, 1, 5, 0); c.Children.Add(ic); c.Children.Add(R.Text(name, 12, "Muted"));
+            var b = new Button { Content = c, Style = R.S("Ghost"), Padding = new Thickness(7, 3, 7, 3), MinHeight = 28 };
+            AutomationProperties.SetName(b, $"{title}: {name} hinzufügen"); b.Click += (_, _) => { _menuAt = b; a(); };
+            p.Children.Add(b);
+        }
+        return p;
+    }
+    UIElement? _menuAt;
+
+    // ---------- Zustand ----------
+
+    string Json() => System.Text.Json.JsonSerializer.Serialize(_g);
+
+    public void Commit(bool undo = true)
+    {
+        if (undo) { _undo.Push(_last); _redo.Clear(); }
+        _last = Json();
+        Store.Save(_g);
+        Reload();
+        if (_on) _mx.Apply(_g, true);
+    }
+
+    void Reload() { Board.Running = _on; Board.Load(_g); BuildInspector(); ShowStatus(); _profile.Content = ProfileLabel(); }
+
+    object ProfileLabel()
+    {
+        var c = new StackPanel { Orientation = Orientation.Horizontal };
+        c.Children.Add(R.Text("Profil  ", 13, "Muted")); c.Children.Add(R.Text(_g.Name, 13, bold: true));
+        var ic = R.Icon("\uE70D", 9, "Muted"); ic.Margin = new Thickness(7, 2, 0, 0); c.Children.Add(ic);
+        AutomationProperties.SetName(_profile, "Profil " + _g.Name);
+        return c;
+    }
+
+    public void Undo() => Step(_undo, _redo);
+    public void Redo() => Step(_redo, _undo);
+    void Step(Stack<string> from, Stack<string> to)
+    {
+        if (from.Count == 0) return;
+        to.Push(_last);
+        _last = from.Pop();
+        var name = _g.Name;
+        _g = System.Text.Json.JsonSerializer.Deserialize<Graph>(_last)!;
+        _g.Name = name;
+        Store.Save(_g); Reload();
+        if (_on) _mx.Apply(_g, true);
+    }
+
+    public void SetOn(bool on)
+    {
+        _on = on; _set.On = on; Store.Save(_set);
+        _mx.Apply(_g, on);
+        if (on) _levels.Start(); else { _levels.Stop(); Board.SetLevels(new()); }
+        Board.Running = on; Board.Repaint();
+        ShowPower(); ShowStatus();
+    }
+
+    void ShowPower()
+    {
+        var c = new StackPanel { Orientation = Orientation.Horizontal };
+        var ic = R.Icon(_on ? "\uE71A" : "\uE768", 12); ic.Foreground = R.B(_on ? "Text" : "AccentText"); ic.Margin = new Thickness(0, 1, 8, 0); c.Children.Add(ic);
+        var t = R.Text(_on ? "Stoppen" : "Starten", 13, bold: true); t.Foreground = ic.Foreground; c.Children.Add(t);
+        _power.Content = c; _power.Style = _on ? R.S("Primary") : R.S("Primary");
+        _power.Background = R.B(_on ? "Surface2" : "Accent"); _power.BorderBrush = R.B(_on ? "LineStrong" : "Accent");
+        _power.ToolTip = _on ? "Mischen beenden und alle Umleitungen zurückstellen" : "Leitungen scharf schalten (Strg+Eingabe)";
+        AutomationProperties.SetName(_power, _on ? "Stoppen" : "Starten");
+    }
+
+    void ShowStatus()
+    {
+        if (_on) FindIcons();
+        Board.Status = _on ? _mx.Status : new Dictionary<string, NodeStatus>();
+        Board.Refresh(); Board.Repaint();
+        if (!_on) { _status.Text = _g.Edges.Count == 0 ? "Aus – vom Punkt rechts an einem Kasten zu einem anderen ziehen, um zu verbinden" : $"Aus – {_g.Edges.Count} Leitungen vorbereitet. Nichts ist umgeleitet."; _right.Text = ""; return; }
+        var bad = _mx.Status.Where(s => s.Value.State is NodeState.Warn or NodeState.Error).Select(s => (_g.Find(s.Key)?.Label ?? "", s.Value)).FirstOrDefault();
+        _status.Text = bad.Item1?.Length > 0 ? $"Läuft – {bad.Item1}: {bad.Item2.Text}" : "Läuft";
+        _status.Foreground = R.B(bad.Item1?.Length > 0 ? "Warn" : "Muted");
+    }
+
+    int _statTick;
+    void Stats()
+    {
+        if (++_statTick % 12 != 0 || !_on) return;
+        var s = _mx.LinkStats();
+        _right.Text = s.Ms > 0 ? $"Verzögerung ≈ {s.Ms:0} ms{(s.Underruns + s.Overruns > 0 ? $"   Aussetzer {s.Underruns + s.Overruns}" : "")}" : "";
+    }
+
+    public void Toast(string t)
+    {
+        _toastText.Text = t; _toast.Visibility = Visibility.Visible;
+        _toastTimer.Stop(); _toastTimer.Start();
+        AutomationProperties.SetLiveSetting(_toastText, AutomationLiveSetting.Polite);
+    }
+
+    string BusSub(Node b)
+    {
+        if (b.Cable == null) return "kein virtuelles Kabel frei – nur als Mischung nutzbar";
+        var r = _mx.CurrentDevices.FirstOrDefault(d => d.Id == b.Cable);
+        var p = r == null ? null : Devices.CablePartner(r, _mx.CurrentDevices);
+        return p == null ? "virtuelles Kabel nicht gefunden" : $"als Mikrofon „{p.Description}“";
+    }
+
+    // ---------- Bearbeiten ----------
+
+    public void Connect(Node a, Node b)
+    {
+        if (_g.Why(a, b) is { } why) { Toast(why); return; }
+        var e = new Edge { From = a.Id, To = b.Id };
+        _g.Edges.Add(e);
+        Commit();
+        Board.SelectEdge(e.Id);
+    }
+
+    void RemoveEdge(Edge e) { _g.Edges.RemoveAll(x => x.Id == e.Id); Commit(); }
+
+    void RemoveNode(Node n)
+    {
+        if (n.IsDevice) { n.Hidden = true; _g.Edges.RemoveAll(e => e.From == n.Id || e.To == n.Id); }
+        else { _g.Nodes.RemoveAll(x => x.Id == n.Id); _g.Edges.RemoveAll(e => e.From == n.Id || e.To == n.Id); }
+        Commit();
+    }
+
+    void AddBus()
+    {
+        int i = _g.Nodes.Count(n => n.Kind == NodeKind.Bus);
+        var b = new Node { Kind = NodeKind.Bus, Name = i == 0 ? "Virtual Input" : $"Virtual Input {i + 1}" };
+        _g.Nodes.Add(b);
+        _g.SyncDevices(_mx.CurrentDevices);
+        Commit();
+        Board.SelectNode(b.Id);
+        if (b.Cable == null) Toast("Alle virtuellen Kabel sind vergeben. Dieses Virtual Input mischt, ist aber für andere Programme nicht als Mikrofon sichtbar.");
+    }
+
+    void DeviceMenu(bool left)
+    {
+        var m = new ContextMenu();
+        var l = _g.Nodes.Where(n => n.IsDevice && n.Hidden && n.IsInput == left).ToList();
+        if (l.Count == 0) { var mi = new MenuItem { Header = "Alle Geräte werden schon angezeigt", IsEnabled = false }; m.Items.Add(mi); }
+        foreach (var n in l) Item(m, n.Label + (n.Kind == NodeKind.Loop ? "  (Mitschnitt)" : ""), () => { n.Hidden = false; Commit(); });
+        Open(m, _menuAt ?? Board);
+    }
+
+    void NodeMenu(Node n, UIElement at)
+    {
+        var m = new ContextMenu();
+        if (n.Kind is NodeKind.App or NodeKind.Target) Item(m, "Programm wählen …", () => PickApp(n.Kind, n));
+        Item(m, n.Mute ? "Ton an" : "Stumm", () => { n.Mute = !n.Mute; Commit(); });
+        Item(m, n.IsDevice ? "Ausblenden" : "Entfernen", () => RemoveNode(n));
+        Open(m, at);
+    }
+
+    void ConnectMenu(Node n, UIElement at)
+    {
+        var m = new ContextMenu();
+        foreach (var o in _g.Nodes.Where(x => !x.Hidden && x != n))
+        {
+            if (!n.IsOutput && _g.Why(n, o) == null) Item(m, "→ " + o.Label, () => Connect(n, o));
+            else if (!n.IsInput && _g.Why(o, n) == null) Item(m, "← " + o.Label, () => Connect(o, n));
+        }
+        if (m.Items.Count == 0) m.Items.Add(new MenuItem { Header = "Nichts Passendes frei", IsEnabled = false });
+        Open(m, at);
+    }
+
+    static void Item(ContextMenu m, string t, Action a, bool check = false) { var i = new MenuItem { Header = t.Replace("_", "__"), IsChecked = check }; i.Click += (_, _) => a(); m.Items.Add(i); }
+    static void Open(ContextMenu m, UIElement at) { m.PlacementTarget = at; m.IsOpen = true; }
+
+    // ---------- Profile ----------
+
+    void ProfileMenu()
+    {
+        var m = new ContextMenu();
+        foreach (var p in Store.Profiles()) Item(m, p, () => SwitchProfile(p), p == _g.Name);
+        m.Items.Add(new Separator { Background = R.B("Line"), Height = 1, Margin = new Thickness(6, 4, 6, 4) });
+        Item(m, "Kopie anlegen …", () => Ask("Neues Profil", Unique(_g.Name), n => { Store.Save(_g); var c = Store.Clone(_g); c.Name = Unique(n); Use(c); }));
+        Item(m, "Umbenennen …", () => Ask("Profil umbenennen", _g.Name, n => { if (n == _g.Name) return; var old = _g.Name; _g.Name = Unique(n); Store.Save(_g); Store.Delete(old); Use(_g); }));
+        if (Store.Profiles().Count > 1) Item(m, $"„{_g.Name}“ löschen …", () => Confirm($"Profil „{_g.Name}“ löschen?", "Löschen", () => { var old = _g.Name; var next = Store.Profiles().First(p => p != old); Use(Store.Load(next) ?? new Graph { Name = next }); Store.Delete(old); }));
+        Open(m, _profile);
+    }
+
+    string Unique(string n) { n = n.Trim(); var all = Store.Profiles(); if (!all.Contains(n)) return n; for (int i = 2; ; i++) if (!all.Contains($"{n} {i}")) return $"{n} {i}"; }
+    public void SwitchProfile(string p) { if (p == _g.Name) return; Store.Save(_g); if (Store.Load(p) is { } g) Use(g); else Toast("Profil lässt sich nicht lesen."); }
+
+    void Use(Graph g)
+    {
+        _g = g; _g.SyncDevices(_mx.CurrentDevices);
+        _set.Profile = g.Name; Store.Save(_set); Store.Save(g);
+        _undo.Clear(); _redo.Clear(); _last = Json();
+        Reload();
+        if (_on) _mx.Apply(_g, true);
+    }
+
+    // ---------- Eigenschaften unten ----------
+
+    void BuildInspector()
+    {
+        var n = Board.SelectedNode is { } id ? _g.Find(id) : null;
+        var e = _g.Edges.FirstOrDefault(x => x.Id == Board.SelectedEdge);
+        if (n == null && e == null) { _inspector.Visibility = Visibility.Collapsed; _inspector.Child = null; return; }
+        if (_inspector.Child is FrameworkElement { IsKeyboardFocusWithin: true } && _inspector.Tag as string == (n?.Id ?? e!.Id) && Keyboard.FocusedElement is Slider or TextBox) return;
+        _inspector.Tag = n?.Id ?? e!.Id;
+        var p = new DockPanel { LastChildFill = true, MinHeight = 40 };
+        void Right(UIElement u) { DockPanel.SetDock(u, Dock.Right); p.Children.Add(u); }
+        void Left(UIElement u) { DockPanel.SetDock(u, Dock.Left); p.Children.Add(u); }
+
+        var title = new StackPanel { Width = 250, VerticalAlignment = VerticalAlignment.Center };
+        if (n != null)
+        {
+            title.Children.Add(R.Text(NodeView.Kind(n.Kind), 11.5, "Muted"));
+            var tb = new TextBox { Text = n.Label, Margin = new Thickness(0, 3, 0, 0), ToolTip = "Eigene Bezeichnung, z. B. Headset. Leer = Name von Windows." };
+            AutomationProperties.SetName(tb, "Bezeichnung");
+            void Save() { var t = tb.Text.Trim(); if (t == n.Label) return; n.Alias = t == n.Name ? "" : t; Commit(); }
+            tb.LostKeyboardFocus += (_, _) => Save();
+            tb.KeyDown += (_, k) => { if (k.Key == Key.Enter) { Save(); Board.View(n.Id)?.Focus(); } };
+            title.Children.Add(tb);
+            Right(Btn(n.IsDevice ? "Ausblenden" : "Entfernen", () => RemoveNode(n)));
+            if (!_g.Nodes.Any(b => b.Kind == NodeKind.Bus && b.Cable != null && n.Kind == NodeKind.Out && _g.SameCable(b.Cable, n)))
+            { Button c = null!; c = Btn("Verbinden …", () => ConnectMenu(n, c)); Right(c); }
+            if (n.Kind is NodeKind.App or NodeKind.Target) Right(Btn("Programm …", () => PickApp(n.Kind, n)));
+            if (n.Kind == NodeKind.Bus) { Button c = null!; c = Btn("Kabel …", () => CableMenu(n, c)); Right(c); }
+        }
+        else
+        {
+            var f = _g.Find(e!.From)!; var t = _g.Find(e.To)!;
+            title.Children.Add(R.Text("Leitung", 11.5, "Muted"));
+            var tt = R.Text($"{f.Label}  →  {t.Label}", 14, bold: true); tt.Margin = new Thickness(0, 3, 0, 0); title.Children.Add(tt);
+            Right(Btn("Entfernen", () => RemoveEdge(e)));
+        }
+        Left(title);
+
+        bool isTarget = n?.Kind == NodeKind.Target || (e != null && _g.Find(e.To)!.Kind == NodeKind.Target);
+        bool native = e != null && _g.IsNative(e);
+        if (isTarget || native)
+        {
+            var info = R.Text(native ? "Direkt: Das Programm spielt selbst auf dieses Gerät (ohne Verzögerung). Lautstärke im Programm oder im Windows-Mixer."
+                                     : "Windows gibt diesem Programm das Virtual Input als Standard-Mikrofon. Im Programm selbst muss das Eingabegerät auf „Standard“ stehen.", 12, "Muted");
+            info.TextWrapping = TextWrapping.Wrap; info.Margin = new Thickness(24, 0, 24, 0); p.Children.Add(info);
+        }
+        else
+        {
+            bool Mute() => n?.Mute ?? e!.Mute;
+            var mb = Btn(Mute() ? "Stumm ✓" : "Stumm", () => { if (n != null) n.Mute = !n.Mute; else e!.Mute = !e.Mute; Commit(); });
+            if (Mute()) { mb.Foreground = R.B("Danger"); mb.BorderBrush = R.B("Danger"); }
+            mb.Margin = new Thickness(24, 0, 0, 0); Left(mb);
+            var val = R.Text(R.Db(n?.GainDb ?? e!.GainDb), 13); val.Width = 64; val.Margin = new Thickness(12, 0, 12, 0); val.HorizontalAlignment = HorizontalAlignment.Left; Right(val);
+            var sl = new Slider { Minimum = -60, Maximum = 12, Value = n?.GainDb ?? e!.GainDb, SmallChange = 1, LargeChange = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 0, 0), ToolTip = "Lautstärke – Doppelklick: 0 dB" };
+            AutomationProperties.SetName(sl, "Lautstärke");
+            bool dirty = false;
+            void Done() { if (!dirty) return; dirty = false; Commit(); }
+            sl.ValueChanged += (_, a) =>
+            {
+                double v = Math.Round(a.NewValue * 2) / 2; if (Math.Abs(v) < 0.6) v = 0;
+                if (n != null) n.GainDb = v; else e!.GainDb = v;
+                val.Text = R.Db(v); dirty = true;
+                if (_on) _mx.Apply(_g, true);
+            };
+            sl.PreviewMouseLeftButtonUp += (_, _) => Dispatcher.BeginInvoke(Done);
+            sl.LostKeyboardFocus += (_, _) => Done(); sl.KeyUp += (_, _) => Done();
+            sl.MouseDoubleClick += (_, _) => { sl.Value = 0; Done(); };
+            p.Children.Add(sl);
+        }
+        _inspector.Child = p; _inspector.Visibility = Visibility.Visible;
+    }
+
+    Button Btn(string t, Action a) { var b = new Button { Content = t, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; b.Click += (_, _) => a(); return b; }
+
+    void CableMenu(Node bus, UIElement at)
+    {
+        var m = new ContextMenu();
+        foreach (var d in _mx.CurrentDevices)
+        {
+            if (Devices.CablePartner(d, _mx.CurrentDevices) is not { } p) continue;
+            var other = _g.Nodes.FirstOrDefault(x => x != bus && x.Cable == d.Id);
+            if (other != null) m.Items.Add(new MenuItem { Header = $"{p.Description} – belegt von {other.Label}", IsEnabled = false });
+            else Item(m, $"{p.Description}  ({p.Adapter})", () => { bus.Cable = d.Id; _g.Edges.RemoveAll(x => _g.Find(x.To) is { Kind: NodeKind.Out } o && o.Key == d.Id); Commit(); }, bus.Cable == d.Id);
+        }
+        if (m.Items.Count == 0) m.Items.Add(new MenuItem { Header = "Kein virtuelles Kabel installiert", IsEnabled = false });
+        Open(m, at);
+    }
+
+    // ---------- Dialoge (im Fenster) ----------
+
+    void Dialog(string title, FrameworkElement body, UIElement focus, params (string Text, Action? A, bool Primary)[] buttons)
+    {
+        var p = new DockPanel { Margin = new Thickness(22) };
+        var t = R.Text(title, 16, bold: true); t.Margin = new Thickness(0, 0, 0, 12); DockPanel.SetDock(t, Dock.Top); p.Children.Add(t);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        foreach (var (text, a, prim) in buttons)
+        {
+            var b = new Button { Content = text, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0), IsDefault = prim, IsCancel = a == null };
+            if (prim) b.Style = R.S("Primary");
+            b.Click += (_, _) => { CloseDialog(); a?.Invoke(); };
+            row.Children.Add(b);
+        }
+        DockPanel.SetDock(row, Dock.Bottom); p.Children.Add(row);
+        p.Children.Add(body);
+        var box = new Border { Child = p, Background = R.B("Surface"), BorderBrush = R.B("LineStrong"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Width = 460, MaxHeight = 620, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        KeyboardNavigation.SetTabNavigation(box, KeyboardNavigationMode.Cycle);
+        box.PreviewKeyDown += (_, k) => { if (k.Key == Key.Escape) { CloseDialog(); k.Handled = true; } };
+        _overlay.Child = box; _overlay.Visibility = Visibility.Visible;
+        Dispatcher.BeginInvoke(() => { focus.Focus(); if (focus is TextBox tb) tb.SelectAll(); }, DispatcherPriority.Input);
+    }
+    public void CloseDialog() { _overlay.Visibility = Visibility.Collapsed; _overlay.Child = null; }
+    public bool DialogOpen => _overlay.Visibility == Visibility.Visible;
+
+    void Ask(string title, string value, Action<string> ok)
+    {
+        var tb = new TextBox { Text = value };
+        Dialog(title, tb, tb, ("Abbrechen", null, false), ("OK", () => { if (tb.Text.Trim().Length > 0) ok(tb.Text.Trim()); }, true));
+    }
+
+    void Confirm(string text, string yes, Action a) { var b = R.Text("Das lässt sich nicht rückgängig machen.", 13, "Muted"); Dialog(text, b, b, ("Abbrechen", null, false), (yes, a, true)); }
+
+    /// <summary>Programm wählen: was gerade Ton macht zuerst. node = vorhandenen Kasten umstellen.</summary>
+    public void PickApp(NodeKind kind, Node? node)
+    {
+        var list = new StackPanel();
+        var filter = new TextBox { ToolTip = "Suchen" }; AutomationProperties.SetName(filter, "Programm suchen");
+        var body = new DockPanel();
+        DockPanel.SetDock(filter, Dock.Top); body.Children.Add(filter);
+        var hint = R.Text(kind == NodeKind.App ? "Dessen Ton wird zur Quelle." : "Bekommt ein Virtual Input als Mikrofon.", 12, "Muted"); hint.Margin = new Thickness(2, 8, 0, 8); DockPanel.SetDock(hint, Dock.Top); body.Children.Add(hint);
+        body.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 360, Focusable = false });
+        var busy = R.Text("Programme werden gesucht …", 13, "Muted"); list.Children.Add(busy);
+        Dialog(node == null ? "Programm hinzufügen" : $"Programm für {node.Label}", body, filter, ("Datei …", () =>
+        {
+            var d = new Microsoft.Win32.OpenFileDialog { Filter = "Programme (*.exe)|*.exe", Title = "Programm wählen" };
+            if (d.ShowDialog(this) != true) return;
+            var exe = System.IO.Path.GetFileName(d.FileName).ToLowerInvariant();
+            Chosen(kind, node, new AppInfo(exe, System.IO.Path.GetFileNameWithoutExtension(d.FileName), d.FileName, false, false, false));
+        }, false), ("Abbrechen", null, false));
+        List<AppInfo> all = []; var running = new HashSet<string>();
+        void Fill()
+        {
+            list.Children.Clear();
+            foreach (var a in all.Where(a => filter.Text.Length == 0 || a.Title.Contains(filter.Text, StringComparison.OrdinalIgnoreCase) || a.Exe.Contains(filter.Text, StringComparison.OrdinalIgnoreCase)))
+            {
+                var row = new DockPanel { Width = 380 };
+                var img = R.AppIcon(a.Path);
+                FrameworkElement ic = img != null ? new Image { Source = img, Width = 22, Height = 22 } : R.Icon("\uECAA", 18, "Muted");
+                ic.Margin = new Thickness(0, 0, 10, 0); DockPanel.SetDock(ic, Dock.Left); row.Children.Add(ic);
+                var st = R.Text(a.Path == null && !a.HasSession && !running.Contains(a.Exe) ? "läuft nicht" : a.Playing ? "spielt gerade" : a.Recording ? "nimmt gerade auf" : a.HasSession ? "bereit" : "", 12, a.Playing || a.Recording ? "Select" : "Muted"); DockPanel.SetDock(st, Dock.Right); row.Children.Add(st);
+                var tx = new StackPanel(); tx.Children.Add(R.Text(a.Title, 13)); tx.Children.Add(R.Text(a.Exe, 11, "Muted")); row.Children.Add(tx);
+                var b = new Button { Content = row, Style = R.S("Ghost"), HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 5, 10, 5) };
+                AutomationProperties.SetName(b, a.Title);
+                b.Click += (_, _) => { CloseDialog(); Chosen(kind, node, a); };
+                list.Children.Add(b);
+            }
+            // eingetippter Dateiname (Store-Programme lassen sich nicht über „Datei“ auswählen)
+            var typed = filter.Text.Trim().ToLowerInvariant();
+            if (typed.EndsWith(".exe") && typed.Length > 4 && typed.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0 && all.All(a => a.Exe != typed))
+            {
+                var b = new Button { Content = $"„{typed}“ verwenden", Margin = new Thickness(0, 6, 0, 0) };
+                b.Click += (_, _) => { CloseDialog(); Chosen(kind, node, new AppInfo(typed, char.ToUpper(typed[0]) + typed[1..^4], null, false, false, false)); };
+                list.Children.Add(b);
+            }
+            if (list.Children.Count == 0) list.Children.Add(R.Text("Nichts gefunden. Dateinamen eintippen (z. B. spiel.exe) oder „Datei …“.", 13, "Muted"));
+        }
+        filter.TextChanged += (_, _) => Fill();
+        Task.Run(Apps.Candidates).ContinueWith(t => Dispatcher.BeginInvoke(() => { all = t.IsFaulted ? [] : t.Result; running = all.Select(a => a.Exe).ToHashSet(); all.AddRange(Apps.Known.Where(k => !running.Contains(k.Exe)).Select(k => new AppInfo(k.Exe, k.Title, null, false, false, false))); if (t.IsFaulted) Log.Write("Programme", t.Exception); Fill(); }));
+    }
+
+    void Chosen(NodeKind kind, Node? node, AppInfo a)
+    {
+        var dup = _g.Nodes.FirstOrDefault(n => n.Kind == kind && n.Key == a.Exe && n != node);
+        if (dup != null) { Toast($"{dup.Label} gibt es hier schon."); Board.SelectNode(dup.Id); return; }
+        if (node == null) { node = new Node { Kind = kind }; _g.Nodes.Add(node); node.Name = a.Title; }
+        else
+        {
+            // eigener Name (z. B. „DS PRO“) bleibt als Bezeichnung erhalten
+            if (node.Key.Length == 0 && node.Alias.Length == 0 && node.Name != a.Title) node.Alias = node.Name;
+            node.Name = a.Title;
+        }
+        node.Key = a.Exe; node.Path = a.Path;
+        // durch den Wechsel unzulässig gewordene Leitungen lösen
+        foreach (var e in _g.Edges.Where(x => x.From == node.Id || x.To == node.Id).ToList())
+        {
+            _g.Edges.Remove(e);
+            if (_g.Why(_g.Find(e.From)!, _g.Find(e.To)!) is { } why) Toast("Leitung gelöst. " + why); else _g.Edges.Add(e);
+        }
+        Commit();
+        Board.SelectNode(node.Id);
+    }
+
+    void Keys(object s, KeyEventArgs e)
+    {
+        if (DialogOpen || Keyboard.FocusedElement is TextBox) return;
+        bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
+        switch (e.Key)
+        {
+            case Key.Z when ctrl: Undo(); break;
+            case Key.Y when ctrl: Redo(); break;
+            case Key.Enter when ctrl: SetOn(!_on); break;
+            case Key.Escape: Board.SelectNode(null); break;
+            case Key.M when Board.SelectedNode != null && _g.Find(Board.SelectedNode) is { } m: m.Mute = !m.Mute; Commit(); break;
+            case Key.M when _g.Edges.FirstOrDefault(x => x.Id == Board.SelectedEdge) is { } me: me.Mute = !me.Mute; Commit(); break;
+            case Key.Delete when _g.Edges.FirstOrDefault(x => x.Id == Board.SelectedEdge) is { } de: RemoveEdge(de); break;
+            case Key.Delete when Board.SelectedNode != null && _g.Find(Board.SelectedNode) is { } dn: RemoveNode(dn); break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+}
