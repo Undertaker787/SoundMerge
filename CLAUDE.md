@@ -3,7 +3,7 @@
 Audio-Steckbrett für Windows (C# / .NET 9 / WPF, keine Fremdpakete, kein NuGet). Links Input, Mitte Merge, rechts Output –
 aufgebaut nach Undertakers Papierskizze vom 23.11.2026. Stand 0.2.0 (Übersicht: Raster-Leitungen, Farben, Tabelle).
 Repo: github.com/Undertaker787/SoundMerge (privat). Commits: eine Sache je Commit, Präfix nach Bereich
-(`app:`, `audio:`, `ui:`, `tools:`, `repo:`), Autor = GitHub-noreply-Adresse (nur lokal im Repo gesetzt).
+(`app:`, `audio:`, `ui:`, `tools:`, `repo:`), Autor `Undertaker787 <Undertaker787@users.noreply.github.com>`, im Text „Undertaker“ – nie Klarname.
 
 ## Befehle
 ```powershell
