@@ -200,28 +200,14 @@ public static class Program
         app.DispatcherUnhandledException += (_, e) => { Log.Write("Oberfläche", e.Exception); e.Handled = true; (app.MainWindow as MainWindow)?.Toast("Fehler: " + e.Exception.Message); };
         using var mx = new Mixer();
 
-        // Stil wechseln = Fenster neu bauen (alles im Code Gebaute holt sich die neuen Farben); der Mischer läuft weiter
-        MainWindow Make()
+        // Stil wechseln = Oberfläche im selben Fenster neu bauen (Restyle); Fenster und Mischer bleiben
+        var w = new MainWindow(mx, set);
+        w.ThemeRequested += id =>
         {
-            var nw = new MainWindow(mx, set);
-            nw.ThemeRequested += id =>
-            {
-                set.Theme = id; Store.Save(set);
-                Themes.Apply(app, id);
-                var old = (MainWindow)app.MainWindow;
-                bool on = old.On; var rb = old.RestoreBounds; var state = old.WindowState;
-                var fresh = Make();
-                if (!rb.IsEmpty) { fresh.WindowStartupLocation = WindowStartupLocation.Manual; fresh.Left = rb.Left; fresh.Top = rb.Top; fresh.Width = rb.Width; fresh.Height = rb.Height; }
-                fresh.WindowState = state == WindowState.Minimized ? WindowState.Normal : state;
-                fresh.Loaded += (_, _) => { if (on) fresh.SetOn(true); };
-                app.MainWindow = fresh;
-                fresh.FadeIn();
-                fresh.Show(); fresh.Activate();
-                old.Close();
-            };
-            return nw;
-        }
-        var w = Make();
+            set.Theme = id; Store.Save(set);
+            Themes.Apply(app, id);
+            w.Restyle();
+        };
         app.MainWindow = w;
         var reg = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => app.Dispatcher.BeginInvoke(() =>
         {

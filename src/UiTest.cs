@@ -277,8 +277,15 @@ public static class UiTest
             tw.SetView("table"); Pump(150); Shot(tw, $"12-{id}-tabelle"); tw.SetView("board");
             tw.Close();
         }
-        Themes.Apply(Application.Current, "standard");
-        Check("zurück zum Standard-Stil", !R.Angular);
+        // Umschalten im laufenden Fenster: dasselbe Fenster, neue Oberfläche, Bedienung geht weiter
+        var root0 = w.RootElement; var board0 = w.Board;
+        Themes.Apply(Application.Current, "neon-gelb"); w.Restyle(); Pump(250);
+        w.Board.SelectNode(w.Graph.Nodes.First(n => n.Kind == NodeKind.App && n.Label == "Spotify").Id); Pump();
+        Check("Stilwechsel im selben Fenster", w.IsVisible && w.RootElement != root0 && w.Board != board0 && w.Board.IsLoaded && R.Angular
+            && w.Board.SelectedNode != null && w.RootElement.Opacity >= 0);
+        Shot(w, "13-umgeschaltet");
+        Themes.Apply(Application.Current, "standard"); w.Restyle(); Pump(250);
+        Check("zurück zum Standard-Stil", !R.Angular && w.IsVisible);
         w.Close();
     }
 }

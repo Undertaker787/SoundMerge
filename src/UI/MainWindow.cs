@@ -19,15 +19,16 @@ public sealed class MainWindow : Window
     readonly Stack<string> _undo = new(), _redo = new();
     string _last = "";
 
-    public readonly Board Board = new();
-    public readonly TableView Table = new();
-    readonly FrameworkElement _heads, _boardScroll;
-    readonly Button _power, _profile, _max, _viewBoard, _viewTable;
-    readonly TextBlock _status, _right;
-    readonly Border _inspector, _toast, _overlay;
-    readonly TextBlock _toastText;
+    // Oberfläche: wird beim Stilwechsel im selben Fenster neu gebaut (BuildUi), daher nicht readonly
+    public Board Board { get; private set; } = null!;
+    public TableView Table { get; private set; } = null!;
+    FrameworkElement _heads = null!, _boardScroll = null!;
+    Button _power = null!, _profile = null!, _max = null!, _viewBoard = null!, _viewTable = null!;
+    TextBlock _status = null!, _right = null!;
+    Border _inspector = null!, _toast = null!, _overlay = null!;
+    TextBlock _toastText = null!;
     readonly DispatcherTimer _levels, _toastTimer;
-    readonly Grid _root;
+    Grid _root = null!;
     public Graph Graph => _g;
     public bool On => _on;
     public FrameworkElement RootElement => _root;
@@ -36,8 +37,6 @@ public sealed class MainWindow : Window
     {
         _mx = mx; _set = set;
         Title = "SoundMerge"; Width = 1220; Height = 860; MinWidth = 960; MinHeight = 560;
-        Background = R.B("Bg"); Foreground = R.B("Text");
-        FontFamily = (FontFamily)Application.Current.FindResource("Font"); FontSize = 13;
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         try { Icon = BitmapFrame.Create(new Uri("pack://application:,,,/assets/icon.ico")); } catch { }
@@ -57,6 +56,50 @@ public sealed class MainWindow : Window
         set.Profile = _g.Name;
         Store.Save(_g);
         _last = Json();
+
+        BuildUi();
+
+        // ---- Verhalten (Fenster) ----
+        _mx.DevicesChanged += l => Dispatcher.BeginInvoke(() => { if (_g.SyncDevices(l)) Commit(undo: false); else Reload(); });
+        _mx.StatusChanged += () => Dispatcher.BeginInvoke(ShowStatus);
+        // maximiert ragt ein Fenster mit eigener Titelleiste \u00FCber den Bildschirm hinaus \u2192 genau diesen \u00DCberstand als Rand;
+        // auch beim Start schon maximiert (sonst fehlte der Rand: nach dem Stilwechsel war alles zu gro\u00DF und abgeschnitten)
+        StateChanged += (_, _) => Dispatcher.BeginInvoke(FitMaximized, DispatcherPriority.Loaded);
+        Loaded += (_, _) => FitMaximized();
+        PreviewKeyDown += Keys;
+        _levels = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
+        _levels.Tick += (_, _) => { if (WindowState != WindowState.Minimized && IsVisible) { Board.SetLevels(_mx.TakeLevels(_g)); Stats(); } };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); _toast.Visibility = Visibility.Collapsed; };
+        Closing += (_, _) =>
+        {
+            _levels.Stop();
+            _set.Maximized = WindowState == WindowState.Maximized;
+            var rb = RestoreBounds; if (!rb.IsEmpty) _set.Window = [rb.Left, rb.Top, rb.Width, rb.Height];
+            Store.Save(_set); Store.Save(_g);
+        };
+        SetView(_set.View);
+        ShowPower();
+    }
+
+    /// <summary>Stil wechseln: Oberfläche im selben Fenster neu bauen (alles im Code Gebaute holt sich die neuen
+    /// Farben/Formen) – kein neues Fenster, kein Zu-und-Aufgehen; Mischer, Profil und Rückgängig bleiben.</summary>
+    public void Restyle()
+    {
+        string? sel = Board.SelectedNode;
+        BuildUi();
+        SetView(_set.View);
+        ShowPower();
+        FitMaximized();
+        if (sel != null && _set.View == "board") Board.SelectNode(sel);
+        FadeIn();
+    }
+
+    void BuildUi()
+    {
+        Background = R.B("Bg"); Foreground = R.B("Text");
+        FontFamily = (FontFamily)Application.Current.FindResource("Font"); FontSize = 13;
+        Board = new Board(); Table = new TableView();
 
         // ---- Aufbau ----
         _root = new Grid { Background = R.B("Bg") };
@@ -137,26 +180,6 @@ public sealed class MainWindow : Window
         Board.NodeMenu += NodeMenu;
         Board.EdgeMenu += e => { var m = new ContextMenu(); Item(m, e.Mute ? "Ton an" : "Stumm", () => { e.Mute = !e.Mute; Commit(); }); Item(m, "Leitung entfernen", () => RemoveEdge(e)); Red(m); Open(m, Board); };
         Board.WheelGain += (n, d) => { n.GainDb = Math.Clamp(n.GainDb + d, -60, 12); Commit(); };
-        _mx.DevicesChanged += l => Dispatcher.BeginInvoke(() => { if (_g.SyncDevices(l)) Commit(undo: false); else Reload(); });
-        _mx.StatusChanged += () => Dispatcher.BeginInvoke(ShowStatus);
-        // maximiert ragt ein Fenster mit eigener Titelleiste \u00FCber den Bildschirm hinaus \u2192 genau diesen \u00DCberstand als Rand;
-        // auch beim Start schon maximiert (sonst fehlte der Rand: nach dem Stilwechsel war alles zu gro\u00DF und abgeschnitten)
-        StateChanged += (_, _) => Dispatcher.BeginInvoke(FitMaximized, DispatcherPriority.Loaded);
-        Loaded += (_, _) => FitMaximized();
-        PreviewKeyDown += Keys;
-        _levels = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(40) };
-        _levels.Tick += (_, _) => { if (WindowState != WindowState.Minimized && IsVisible) { Board.SetLevels(_mx.TakeLevels(_g)); Stats(); } };
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); _toast.Visibility = Visibility.Collapsed; };
-        Closing += (_, _) =>
-        {
-            _levels.Stop();
-            _set.Maximized = WindowState == WindowState.Maximized;
-            var rb = RestoreBounds; if (!rb.IsEmpty) _set.Window = [rb.Left, rb.Top, rb.Width, rb.Height];
-            Store.Save(_set); Store.Save(_g);
-        };
-        SetView(set.View);
-        ShowPower();
     }
 
     public string View => _set.View;

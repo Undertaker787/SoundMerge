@@ -42,7 +42,8 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
   (Rot auf Rot) und Neon Gelb/Blau – die Neon-Stile eckig (`R.Angular`): 45°-Leitungen, Rauten-Anschlüsse, Lötpunkte im
   Raster, abgeschnittene Kasten-Ecken, Bahnschrift, Großschrift. Theme.xaml greift auf Farben/Ecken per DynamicResource
   zu; `Themes.Apply` legt ein Wörterbuch dahinter. Im Code gebaute Teile holen Farben beim Bauen (`R.B`) → Stilwechsel
-  baut das Fenster neu (App.cs `Make`), der Mischer läuft dabei weiter.
+  baut die Oberfläche im selben Fenster neu (`MainWindow.Restyle` → `BuildUi`; Fenster-Ereignisse, Mischer-Abos und
+  Timer stehen nur im Konstruktor) – früher neues Fenster = sah aus wie Schließen und Neustarten.
 - Farbe = Quelle, fest in `Node.Color` (einmal vergeben, bleibt beim Umbauen). Virtual Inputs = Akzent. Im Betrieb zeigt die
   Deckkraft den Pegel. Geräte ohne Leitung sind je Spalte eingeklappt („3 Geräte ohne Leitung“; beim Ziehen klappt es auf).
 - Alles intern 48 kHz Float Stereo; Windows wandelt (AUTOCONVERTPCM). Virtual Inputs sind rein rechnerisch: je (Quelle, Ziel)
