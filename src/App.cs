@@ -24,6 +24,21 @@ public static class Program
             System.IO.File.WriteAllLines(System.IO.Path.Combine(Paths.Data, "pairs.txt"), t.Lines);
             return 0;
         }
+        if (args.Contains("--sessions"))
+        {
+            // Wer spielt/nimmt gerade auf welchem Gerät (Diagnose, z. B. Discord: Klingeln vs. Gespräch)
+            Paths.Sub = @"data\selftest";
+            var lines = new List<string>();
+            var th = new Thread(() =>
+            {
+                var devs = Devices.List(); var snap = Apps.Snapshot().ToDictionary(p => p.Pid);
+                foreach (var s in Apps.Sessions().OrderBy(s => snap.GetValueOrDefault(s.Pid)?.Exe))
+                    lines.Add($"{snap.GetValueOrDefault(s.Pid)?.Exe,-36} pid {s.Pid,6} (Eltern {snap.GetValueOrDefault(s.Pid)?.Parent,6})  {s.Flow,-7} {(s.State == 1 ? "aktiv" : "ruhig"),-6} {devs.FirstOrDefault(d => d.Id == s.DeviceId)?.Name}");
+            });
+            th.SetApartmentState(ApartmentState.MTA); th.Start(); th.Join();
+            System.IO.File.WriteAllLines(System.IO.Path.Combine(Paths.Data, "sessions.txt"), lines);
+            return 0;
+        }
         if (args.Length >= 2 && args[0] == "--glitch")
         {
             Paths.Sub = @"data\selftest";
