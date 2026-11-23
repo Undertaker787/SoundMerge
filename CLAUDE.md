@@ -32,7 +32,8 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
   Ziel-Höhe → keine Kreuzung am Anschluss). Entwürfe: Design-Canvas „SoundMerge – Übersicht“ (Artifact, B+ = gebaut).
 - Bedienung (Undertakers Wünsche 23.11.): Leitung kurz hinter einem Anschluss packen (< 70 px, Griffe bei Auswahl/Hover) →
   umstecken, ins Leere = bleibt. Stumm = grau gepunktet, „stumm“-Schild nur bei Hover/Auswahl; Auswahl = heller, breiter,
-  Schein (kein gestrichelter Rahmen). Leiste unten ohne „Programm …“/„Verbinden …“ (Doppelklick/Ziehen/Rechtsklick);
+  Schein (kein gestrichelter Rahmen). Leiste unten (`NodeGrid`: ein Raster für „Gesamt“ + Verbindungen des gewählten
+  Kastens, Regler bündig) ohne „Programm …“/„Verbinden …“/„Kabel …“ (Doppelklick/Ziehen/Rechtsklick);
   „Entfernen“ rot und nur durch Halten (`HoldButton`, 1,5 s).
 - Farbe = Quelle, fest in `Node.Color` (einmal vergeben, bleibt beim Umbauen). Virtual Inputs = Akzent. Im Betrieb zeigt die
   Deckkraft den Pegel. Geräte ohne Leitung sind je Spalte eingeklappt („3 Geräte ohne Leitung“; beim Ziehen klappt es auf).
@@ -43,7 +44,8 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
 - **Kein eigener Treiber.** Virtuelles Mikro = vorhandenes virtuelles Kabel (VB-CABLE). Eigene Kernel-Treiber bräuchten eine
   Microsoft-Signatur oder den Testmodus; der verträgt sich nicht mit Riot Vanguard (ist installiert).
 - Anzahl Virtual Inputs, die als Mikro sichtbar sind = Anzahl installierter Kabel. Ohne Kabel nur Mischung.
-- Programm → Gerät: erste Leitung spielt das Programm selbst (direkt, ohne Verzögerung), jede weitere ist eine Kopie.
+- Programm → Gerät: eine Leitung spielt das Programm selbst (direkt, ohne Verzögerung; die erste nicht stumme), jede
+  weitere ist eine Kopie. Jede Leitung hat eigene Lautstärke/Stumm (Leiste unten zeigt nur die des gewählten Kastens).
 - Beim Stoppen/Beenden immer alles zurückstellen. Erster Start ist aus.
 
 ## Fallen (alle schon passiert)
@@ -65,7 +67,15 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
 13. „Minenfeld“ beim Ziehen: Ecken-Rundung mit Teilstück der Länge 0 (Maus auf Höhe des Anschlusses) → `Normalize()` gibt
     NaN, die gestrichelte Linie zerfällt in verstreute Punkte. Ziehen-Linie ist jetzt eine Bézier-Kurve ohne Striche.
 14. Eigene Unterklasse von `Button` (HoldButton) bekommt den impliziten Button-Stil nicht → `SetResourceReference(StyleProperty, typeof(Button))`.
-15. `Slider.IsMoveToPointEnabled` springt nur – zum Weiterziehen danach dem Thumb ein MouseLeftButtonDown schicken.
+15. `Slider.IsMoveToPointEnabled` springt nur, und ein nachgeschobenes MouseLeftButtonDown an den Thumb hilft nicht →
+    `MainWindow.DragAnywhere` macht Klicken + Ziehen selbst (Track.ValueFromPoint, Maus einfangen).
+16. **Direktleitung ignorierte Stumm:** welche Leitung „direkt“ ist, hing an der Reihenfolge (Headset-Leitung neu gezogen →
+    Soundbar wurde direkt, Stumm wirkungslos, dazu Kopie mit Verzögerung = doppelter Ton). Jetzt: erste nicht stumme
+    (`Graph.NativeOf`), Lautstärke/Stumm über die Windows-Programmlautstärke (`VolumeGuard`, `data\volume.json`).
+17. Process Loopback nimmt NACH der Programm-Lautstärke auf (gemessen, exakt linear bis −80 dB) → der Mischer gleicht
+    den Mitschnitt mit 1/Lautstärke aus; „stumm“ heißt deshalb −80 dB, solange es noch andere Wege gibt.
+18. PowerShell 5.1: `Get-Content -Raw` ohne `-Encoding utf8` liest UTF-8 ohne BOM als ANSI → nach dem Zurückschreiben
+    doppelt kodierte Umlaute („GerÃ¤te“). Für Ersetzungen Python oder das Edit-Werkzeug nehmen.
 
 ## Startaufbau
 Skizze + Undertakers Ergänzung: Spotify, DJ Pro (`djayapp.exe`, Store), Opera (Leitung ins Virtual Input anfangs stumm) · Discord, Fortnite.
