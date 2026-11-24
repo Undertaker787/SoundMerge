@@ -407,6 +407,7 @@ public sealed class Board : Canvas
         return null;
     }
     public Point PathPoint(string edgeId, double t) => PointOn(_paths.First(p => p.E.Id == edgeId).Geo, t);
+    public IEnumerable<Wire> Wires => _paths.Select(p => p.W);
     public Geometry PathOf(string edgeId) => _paths.First(p => p.E.Id == edgeId).Geo;
 
     // ---------- Maus ----------

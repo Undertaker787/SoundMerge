@@ -30,7 +30,7 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
 - `src/UI/` `Board.cs` Brett · `Router.cs` Leitungsführung · `NodeView.cs` Kasten · `TableView.cs` Tabelle (zweite Ansicht,
   `Settings.View`) · `MainWindow.cs` Rest · `Theme.xaml` Farbrollen (+ `Src0..7` Leitungsfarben).
 - **Leitungen (Router):** waagerecht → senkrecht auf einer Rasterlinie (alle 40 px) → waagerecht. Teilen sich Leitungen eine
-  Linie, liegen sie in Spuren daneben (0/−8/+8 px), sonst nächste Linie; Wahl nach wenigsten Kreuzungen, Überlappen und
+  Linie, liegen sie in Spuren daneben (0/±8/±16 px), sonst nächste Linie; Wahl nach wenigsten Kreuzungen, Überlappen und
   Durch-Kästen verboten, senkrecht nie in der Merge-Spalte. Am Anschluss fächern sie per S-Kurve auf (sortiert nach
   Ziel-Höhe → keine Kreuzung am Anschluss). Entwürfe: Design-Canvas „SoundMerge – Übersicht“ (Artifact, B+ = gebaut).
 - Bedienung (Undertakers Wünsche 23.11.): Leitung kurz hinter einem Anschluss packen (< 70 px, Griffe bei Auswahl/Hover) →
@@ -88,6 +88,10 @@ Umleitungen testet er nur an eigenen Hilfsprozessen (`SmTestTon.exe`, lautlos).
     läuft auch bei `Loaded`.
 18. PowerShell 5.1: `Get-Content -Raw` ohne `-Encoding utf8` liest UTF-8 ohne BOM als ANSI → nach dem Zurückschreiben
     doppelt kodierte Umlaute („GerÃ¤te“). Für Ersetzungen Python oder das Edit-Werkzeug nehmen.
+20. Schmales Fenster (960 px): zwischen Input-Spalte und Virtual Input passt nur eine Rasterlinie → mit nur 3 Spuren und
+    14 px Abstand zur Auffächerung fand der Router keinen freien Platz und legte eine Leitung genau unter eine andere.
+    Jetzt 5 Spuren, 6 px Abstand, Ecke wird dort enger. Der Selbsttest prüft „kein gemeinsames Stück“ bei 960/1220/1920 px
+    und misst dabei in Pixeln (ab 8 px am Stück) – in Proben gezählt galt eine schräge Kreuzung kurzer Leitungen als Stück.
 
 ## Startaufbau
 Skizze + Undertakers Ergänzung: Spotify, DJ Pro (`djayapp.exe`, Store), Opera (Leitung ins Virtual Input anfangs stumm) · Discord, Fortnite.

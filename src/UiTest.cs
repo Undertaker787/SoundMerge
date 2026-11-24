@@ -101,27 +101,53 @@ public static class UiTest
             foreach (var a in es)
             {
                 Point s = b.PathPoint(a.Id, 0), z = b.PathPoint(a.Id, 1);
-                // Kreuzen ist erlaubt (trifft nur 1–2 Proben), gemeinsames Stück nicht (viele Proben hintereinander)
+                // Kreuzen ist erlaubt (auch schräg: wenige Pixel), gemeinsames Stück nicht (ab 8 px am Stück).
+                // In Pixeln messen, nicht in Proben – bei kurzen Leitungen liegen die Proben sonst unter 1 px auseinander.
+                double len = 0; var q = s;
+                for (double t = 0.01; t <= 1.0001; t += 0.01) { var r = b.PathPoint(a.Id, Math.Min(t, 1)); len += (r - q).Length; q = r; }
+                double step = 1 / Math.Max(len, 1);
                 foreach (var o in es.Where(o => o != a))
                 {
-                    int run = 0;
-                    for (double t = 0.004; t < 1; t += 0.004)
+                    double run = 0;
+                    for (double t = step; t < 1; t += step)
                     {
                         var p = b.PathPoint(a.Id, t);
                         bool on = (p - s).Length > 30 && (p - z).Length > 30 && b.PathOf(o.Id).StrokeContains(pen, p);
                         run = on ? run + 1 : 0;
-                        if (run >= 6) { why = $"{w.Graph.Find(a.From)!.Label}→{w.Graph.Find(a.To)!.Label} / {w.Graph.Find(o.From)!.Label}→{w.Graph.Find(o.To)!.Label} bei {p.X:0},{p.Y:0}"; return false; }
+                        if (run >= 8) { why = $"{w.Graph.Find(a.From)!.Label}→{w.Graph.Find(a.To)!.Label} / {w.Graph.Find(o.From)!.Label}→{w.Graph.Find(o.To)!.Label} bei {p.X:0},{p.Y:0}"; return false; }
                     }
                 }
             }
             return true;
         }
         Check("Leitungen teilen sich kein Stück", Apart(out var whyA), whyA);
+        // Fall aus dem Alltag (Fenster 960 px, Soundbar dazugesteckt): zwischen Input-Spalte und Virtual Input passt nur eine
+        // Rasterlinie, drei senkrechte Stücke müssen trotzdem nebeneinander – früher lag Spotify→VI genau unter Mic→VI
+        {
+            Rect Box(double x, double y, double wd = 236, double ht = 55) => new(x - 6, y - 6, wd + 12, ht + 12);
+            var ws = new List<SoundMerge.UI.Wire>
+            {
+                new() { Id = "Mic→VI", From = "mic", To = "vi", P = new(272, 140), Q = new(360, 320) },
+                new() { Id = "Spotify→VI", From = "spo", To = "vi", P = new(272, 232), Q = new(360, 320) },
+                new() { Id = "Spotify→Soundbar", From = "spo", To = "bar", P = new(272, 232), Q = new(688, 248) },
+                new() { Id = "Fortnite→Headset", From = "fn", To = "head", P = new(272, 435), Q = new(688, 180) },
+                new() { Id = "VI→Discord", From = "vi", To = "dc", P = new(599, 320), Q = new(688, 340) },
+                new() { Id = "VI→Fortnite", From = "vi", To = "fnt", P = new(599, 320), Q = new(688, 408) },
+            };
+            var blocks = new List<(string, Rect)> { ("mic", Box(35, 113)), ("spo", Box(35, 205)), ("dj", Box(35, 273)), ("op", Box(35, 341)), ("fn", Box(35, 409)),
+                ("vi", Box(362, 265, 236, 112)), ("head", Box(690, 153)), ("bar", Box(690, 221)), ("dc", Box(690, 313)), ("fnt", Box(690, 381)) };
+            SoundMerge.UI.Router.Route(ws, [(270, 340), (619, 690)], blocks);
+            var ov = SoundMerge.UI.Router.Overlap(ws);
+            Check("enge Spalte: Leitungen liegen nebeneinander", ov == null, ov ?? string.Join(", ", ws.Select(x => $"{x.Id} x={x.X:0}")));
+        }
         Lines.Add($"INFO  Kreuzungen: {b.Crossings}");
         foreach (var (sw, sh) in new[] { (960, 560), (1220, 900), (1920, 1080) })
         {
             w.Width = sw; w.Height = sh; Pump(120);
             Check($"Anordnung sauber bei {sw} px", Clean(out var why), why);
+            bool apart = Apart(out var whyB);
+            Check($"kein gemeinsames Stück bei {sw} px", apart, whyB);
+            if (!apart) foreach (var x in b.Wires) Lines.Add($"INFO    {w.Graph.Find(x.From)!.Label}→{w.Graph.Find(x.To)!.Label}: P {x.P.X:0},{x.P.Y:0} Q {x.Q.X:0},{x.Q.Y:0} Ys {x.Ys:0} Ye {x.Ye:0} X {x.X:0}");
             Shot(w, $"02-breite-{sw}");
         }
         w.Width = 1220; w.Height = 900; Pump(120);

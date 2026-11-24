@@ -18,7 +18,9 @@ public sealed class Wire
 
 /// <summary>
 /// Leitungen auf einem unsichtbaren Raster (Undertakers Idee): das senkrechte Stück liegt auf einer Rasterlinie.
-/// Teilen sich Leitungen eine Linie, bekommen sie eigene Spuren daneben (bis 3), sonst die nächste Linie.
+/// Teilen sich Leitungen eine Linie, bekommen sie eigene Spuren daneben (bis 5, je 8 px), sonst die nächste Linie.
+/// Enge Spalten (schmales Fenster) haben oft nur eine Rasterlinie – deshalb die Nachbarspuren und nur 6 px Abstand zur
+/// Auffächerung am Anschluss; die Ecke wird dort entsprechend enger (Geometry).
 /// Gewählt wird die Spur mit den wenigsten Kreuzungen; Überlappen ist verboten.
 /// </summary>
 public static class Router
@@ -64,14 +66,14 @@ public static class Router
             double best = double.MaxValue, bx = (w.P.X + w.Q.X) / 2;
             foreach (var (za, zb) in zones)
             {
-                double lo = Math.Max(za, w.P.X + Fan + 14), hi = Math.Min(zb, w.Q.X - Fan - 14), mid = (za + zb) / 2;
+                double lo = Math.Max(za, w.P.X + Fan + 6), hi = Math.Min(zb, w.Q.X - Fan - 6), mid = (za + zb) / 2;
                 if (hi < lo) continue;
                 for (double g = Math.Floor(lo / Grid) * Grid; g <= hi + Grid; g += Grid)
-                    foreach (var off in new[] { 0, -Lane, Lane })
+                    foreach (var off in new[] { 0, -Lane, Lane, -2 * Lane, 2 * Lane })
                     {
                         double x = g + off;
                         if (x < lo || x > hi) continue;
-                        double c = Math.Abs(x - mid) * 0.02 + (off == 0 ? 0 : 0.5);
+                        double c = Math.Abs(x - mid) * 0.02 + Math.Abs(off) / Lane * 0.5;
                         foreach (var s in Segs(w, x))
                         {
                             foreach (var (id, r) in blocks)
@@ -85,6 +87,17 @@ public static class Router
             w.Crossings = best == double.MaxValue ? 0 : (int)Math.Round(best % 1000 / 10);
             placed.Add((w, Segs(w, bx).ToList()));
         }
+    }
+
+    /// <summary>Für den Selbsttest: erstes Leitungspaar, das sich ein Stück teilt (gleiche Regel wie beim Verlegen), sonst null.</summary>
+    public static string? Overlap(IReadOnlyList<Wire> ws)
+    {
+        for (int i = 0; i < ws.Count; i++)
+            for (int k = i + 1; k < ws.Count; k++)
+                foreach (var s in Segs(ws[i], ws[i].X))
+                    foreach (var t in Segs(ws[k], ws[k].X))
+                        if (Cost(s, t) >= 1000) return $"{ws[i].Id} / {ws[k].Id} ({(s.H ? "waagerecht" : "senkrecht")} bei {s.C:0})";
+        return null;
     }
 
     static bool Hits(Seg s, Rect r) => s.H
@@ -114,6 +127,7 @@ public static class Router
             else
             {
                 double s = Math.Sign(dy), r = Math.Min(angular ? 14 : rad, Math.Abs(dy) / 2);
+                r = Math.Min(r, Math.Max(2, Math.Min(x - fx, ex - x)));   // enge Spalte: Ecke nicht hinter die Auffächerung
                 c.LineTo(new(x - r, ys), true, true);
                 if (angular) c.LineTo(new(x, ys + s * r), true, true); else c.QuadraticBezierTo(new(x, ys), new(x, ys + s * r), true, true);
                 c.LineTo(new(x, ye - s * r), true, true);
